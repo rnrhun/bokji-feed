@@ -1,0 +1,306 @@
+# -*- coding: utf-8 -*-
+"""복지생존백과 새 공고 수집기
+
+공공 자료(정부24, 기업마당, 한국콘텐츠진흥원)를 받아 창작자에게 맞는 것만 골라 feed.json 하나로 만든다.
+파이썬 기본 기능만 쓴다. 따로 설치할 것이 없다.
+
+  python3 collect.py                실제로 받아서 feed.json 을 고친다
+  python3 collect.py --check        받아 보기만 하고 파일은 고치지 않는다
+
+인증키는 환경 변수로만 받는다. 파일에 적지 않고, 화면에도 찍지 않는다.
+  DATA_GO_KR_KEY   공공데이터포털 (정부24 공공서비스 정보)
+  BIZINFO_KEY      기업마당 (지원사업정보)
+  KOCCA_KEY        한국콘텐츠진흥원 (지원사업공고)
+없는 키는 건너뛴다. 한 곳이 고장 나면 그곳 것은 지난번에 받은 것을 그대로 두고 나머지만 고친다.
+"""
+import json, os, re, sys, time, html, datetime as dt
+import urllib.request, urllib.parse, urllib.error
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KST = dt.timezone(dt.timedelta(hours=9))
+NOW = dt.datetime.now(KST)
+if os.environ.get('FEED_TODAY'):                       # 시험할 때 날짜를 정한다
+    NOW = dt.datetime.fromisoformat(os.environ['FEED_TODAY']).replace(tzinfo=KST)
+TODAY = NOW.date()
+OUT = os.environ.get('FEED_OUT', os.path.join(HERE, 'feed.json'))
+
+GOV24 = os.environ.get('GOV24_URL', 'https://api.odcloud.kr/api/gov24/v3/serviceList')
+BIZ = os.environ.get('BIZINFO_URL', 'https://www.bizinfo.go.kr/uss/rss/bizinfoApi.do')
+KOCCA = os.environ.get('KOCCA_URL', 'https://kocca.kr/api/pims/List.do')
+
+NO_END_DAYS = 45      # 마감일이 없는 공고는 올라온 날부터 이만큼만 보여 준다
+MAX_NEWS = 200        # 앱이 무거워지지 않게
+
+# 창작자에게 맞는 공고를 고르는 낱말. 제목에 있으면 넣고, 뒤쪽 줄의 낱말이 제목에 있으면 뺀다.
+KEEP = re.compile(r'출판|전자책|그림책|오디오북|동화|동시|에세이|수필|독서|낭독|잡지|게임|도서|책방|서점|웹툰|만화|웹소설|소설|문학|문예|작가|예술|창작|콘텐츠|스토리|시나리오|극본|공연|연극|뮤지컬|무용|국악|음악|음반|미술|전시|갤러리|사진|영화|영상|다큐|애니메이션|캐릭터|이모티콘|일러스트|크리에이터|1인\s*미디어|1인\s*창조|공예|디자이너|번역|문화|저작권|레지던시|입주작가|프리랜서')
+# 이런 기관이 낸 공고는 제목에 위의 낱말이 없어도 넣는다
+KEEP_ORG = re.compile(r'문화재단|문화관광재단|문화예술|예술위원회|예술경영|예술인복지|출판문화|만화영상|문학번역|저작권위원회|영화진흥|영상위원회|공예.디자인')
+DROP = re.compile(r'입찰|낙찰|용역|채용|합격|선정\s*결과|심사\s*결과|결과\s*(발표|공고|안내)|심사\s*위원|평가\s*위원|위원\s*(공개\s*)?모집|취소\s*공고|수행\s*기관|운영\s*기관|위탁\s*기관|주관\s*기관\s*모집|수요\s*조사|만족도|입점\s*기업')
+
+
+class Fail(Exception):
+    pass
+
+
+def hide(text):
+    """잘못되었을 때 찍는 글에 인증키가 섞이지 않게 한다."""
+    t = str(text)
+    for k in ('DATA_GO_KR_KEY', 'BIZINFO_KEY', 'KOCCA_KEY'):
+        v = os.environ.get(k)
+        if v:
+            for x in {v, urllib.parse.quote(v, safe=''), urllib.parse.unquote(v)}:
+                t = t.replace(x, '***')
+    return t[:300]
+
+
+def get(url, params, tries=3):
+    q = urllib.parse.urlencode(params, safe='')
+    req = urllib.request.Request(url + '?' + q, headers={'User-Agent': 'bokji-feed/1.0', 'Accept': 'application/json'})
+    last = None
+    for n in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=40) as r:
+                raw = r.read().decode('utf-8', 'replace')
+            break
+        except urllib.error.HTTPError as e:
+            body = ''
+            try: body = e.read().decode('utf-8', 'replace')[:200]
+            except Exception: pass
+            last = Fail('HTTP %s %s' % (e.code, body))
+            if e.code in (400, 401, 403): raise last
+        except Exception as e:
+            last = Fail(type(e).__name__ + ' ' + str(e))
+        time.sleep(float(os.environ.get('FEED_WAIT', '4')) * (n + 1))
+    else:
+        raise last
+    try:
+        return json.loads(raw)
+    except ValueError:
+        m = re.search(r'(SERVICE_KEY\w*|DEADLINE_HAS_EXPIRED\w*|LIMITED_NUMBER\w*|[A-Z_]{8,}ERROR)', raw)
+        raise Fail(m.group(1) if m else 'JSON 이 아닌 응답: ' + re.sub(r'\s+', ' ', raw)[:120])
+
+
+def key(name):
+    """공공데이터포털은 두 가지 모양(그대로 / 주소용)의 키를 준다. 어느 쪽을 넣어도 되게 한다."""
+    v = (os.environ.get(name) or '').strip()
+    return urllib.parse.unquote(v) if '%' in v else v
+
+
+def clean(t, n=None):
+    t = html.unescape(re.sub(r'<[^>]+>', ' ', str(t or '')))
+    t = html.unescape(t)
+    t = re.sub(r'[\u200b\ufeff\xa0]', ' ', t)
+    t = re.sub(r'[ \t]+', ' ', t)
+    t = re.sub(r'\s*\r?\n\s*', '\n', t).strip()
+    if n:
+        t = re.sub(r'\s+', ' ', t)
+        if len(t) > n: t = t[:n].rsplit(' ', 1)[0] + ' …'
+    return t
+
+
+def day(t):
+    """20270104, 2027-01-04, 2027.01.04, 27.01.04 를 모두 2027-01-04 로."""
+    t = str(t or '')
+    m = re.search(r'(20\d\d)\D{0,2}(\d\d?)\D{1,2}(\d\d?)', t) or re.search(r'(20\d\d)(\d\d)(\d\d)', t)
+    if not m:
+        m = re.search(r'(?<!\d)(\d\d)\.(\d\d?)\.(\d\d?)', t)
+        if not m: return ''
+        y, a, b = 2000 + int(m.group(1)), int(m.group(2)), int(m.group(3))
+    else:
+        y, a, b = map(int, m.groups())
+    try: return dt.date(y, a, b).isoformat()
+    except ValueError: return ''
+
+
+def span(t):
+    p = re.split(r'\s*[~∼～]\s*', str(t or ''), maxsplit=1)
+    return (day(p[0]), day(p[1]) if len(p) > 1 else '')
+
+
+def good_url(u):
+    """정부와 공공기관이 직접 운영하는 누리집만 남긴다."""
+    u = html.unescape(str(u or '')).strip()
+    if u.startswith('/'): return ''
+    try: p = urllib.parse.urlsplit(u)
+    except ValueError: return ''
+    h = (p.hostname or '').lower()
+    if p.scheme not in ('http', 'https'): return ''
+    if re.search(r'\.(go|or|re|ac)\.kr$', h) or re.search(r'(^|\.)(kocca|gov|korea)\.kr$', h): return u
+    return ''
+
+
+def pick(d, *names):
+    low = {k.lower(): v for k, v in d.items()}
+    for n in names:
+        v = low.get(n.lower())
+        if v not in (None, ''): return v
+    return ''
+
+
+def squash(t):
+    """같은 공고를 알아보려고 연도, 차수, 괄호, 띄어쓰기를 지운 이름."""
+    t = re.sub(r'\[[^\]]*\]|\([^)]*\)|「|」|『|』|《|》', ' ', t)
+    t = re.sub(r'(20)?\d\d\s*년(도)?|20\d\d|제?\s*\d+\s*(차|회|기)', ' ', t)
+    t = re.sub(r'(재|추가|변경|수정|연장)?\s*(공고|공모(?!전)|모집|안내|신청|접수|참여자|참가자)', ' ', t)
+    return re.sub(r'[^0-9A-Za-z가-힣]', '', t).lower()
+
+
+# ---------------------------------------------------------------- 자료마다 받는 법
+def from_bizinfo():
+    k = key('BIZINFO_KEY')
+    if not k: return None
+    d = get(BIZ, {'crtfcKey': k, 'dataType': 'json', 'searchCnt': '1000'})
+    rows = d.get('jsonArray') if isinstance(d, dict) else d
+    if isinstance(rows, dict): rows = rows.get('item') or []
+    if rows is None: raise Fail('기업마당: ' + str(d)[:120])
+    out = []
+    for r in rows:
+        a, b = span(pick(r, 'reqstBeginEndDe', 'reqstDt'))
+        raw = str(pick(r, 'reqstBeginEndDe', 'reqstDt'))
+        u = str(pick(r, 'pblancUrl', 'link'))
+        if u.startswith('/'): u = 'https://www.bizinfo.go.kr' + u
+        out.append(dict(id='b' + str(pick(r, 'pblancId', 'seq') or squash(str(pick(r, 'pblancNm')))), t=clean(pick(r, 'pblancNm', 'title')),
+                        o=clean(pick(r, 'excInsttNm') or pick(r, 'jrsdInsttNm', 'author')), a=a, b=b,
+                        w='' if (a or b) else clean(raw, 40), u=u, r=day(pick(r, 'creatPnttm', 'pubDate')),
+                        d=clean(pick(r, 'bsnsSumryCn', 'description'), 140), s='biz'))
+    return out
+
+
+def from_kocca():
+    k = key('KOCCA_KEY')
+    if not k: return None
+    out = []; page = 1
+    since = (TODAY - dt.timedelta(days=120)).strftime('%Y%m%d')
+    while page <= 10:
+        d = get(KOCCA, {'serviceKey': k, 'pageNo': page, 'numOfRows': 100, 'viewStartDt': since})
+        box = d.get('INFO', d) if isinstance(d, dict) else {}
+        rows = pick(box, 'list', 'List', 'items') or []
+        if isinstance(rows, dict): rows = [rows]
+        code = str(pick(box, 'resultCode', 'code'))
+        if not rows and code and code not in ('00', '0', '200', 'INFO-000', 'OK'):
+            raise Fail('콘텐츠진흥원: %s %s' % (code, clean(pick(box, 'resultMgs', 'resultMsg', 'message'), 80)))
+        for r in rows:
+            u = str(pick(r, 'link', 'url'))
+            if u.startswith('/'): u = 'https://www.kocca.kr' + u
+            out.append(dict(id='k' + str(pick(r, 'intcNoSeq', 'intcNo') or squash(str(pick(r, 'title')))), t=clean(pick(r, 'title', 'subject')), o='한국콘텐츠진흥원',
+                            a=day(pick(r, 'startDt')), b=day(pick(r, 'endDt')), w='', u=u, r=day(pick(r, 'regDate', 'regDt')),
+                            d=clean(pick(r, 'content'), 140), s='kocca'))
+        if len(rows) < 100: break
+        page += 1
+    return out
+
+
+def org_hit(a, b):
+    """기관 이름이 서로 통하는가. '보건복지부 · 시군구' 처럼 여럿이면 하나만 맞아도 된다."""
+    xs = [re.sub(r'\s', '', x) for x in re.split(r'[·,/]', a) if len(x.strip()) > 1]
+    b = re.sub(r'\s', '', b)
+    return any(x in b or b in x for x in xs if x and b)
+
+
+def from_gov24(watch):
+    """정부24 전체 목록을 받아, 앱에 있는 제도와 이름이 같은 것만 남긴다."""
+    k = key('DATA_GO_KR_KEY')
+    if not k: return None, None
+    rows = []; page = 1; total = None
+    while page <= 60:
+        d = get(GOV24, {'serviceKey': k, 'page': page, 'perPage': 500, 'returnType': 'JSON'})
+        if 'data' not in d: raise Fail('정부24: ' + str(d)[:120])
+        rows += d['data']; total = int(d.get('totalCount') or 0)
+        if not d['data'] or len(rows) >= total: break
+        page += 1
+    if total and len(rows) < total * .9: raise Fail('정부24: %d건 가운데 %d건만 받음' % (total, len(rows)))
+    by_id = {str(r.get('서비스ID')): r for r in rows}
+    by_name = {}
+    for r in rows: by_name.setdefault(squash(str(r.get('서비스명'))), []).append(r)
+    chg = []; miss = []
+    for w in watch:
+        r = by_id.get(str(w.get('id') or ''))
+        if not r and w.get('id') != '-':                      # '-' 는 정부24에 없는 것으로 확인한 제도
+            c = by_name.get(squash(w['n'])) or []
+            if len(c) > 1: c = [x for x in c if org_hit(w['o'], str(x.get('소관기관명')))]
+            r = c[0] if len(c) == 1 else None
+        if not r:
+            if w.get('id') != '-': miss.append(w['n'])
+            continue
+        chg.append(dict(w=w['n'], id=str(r.get('서비스ID')), n=clean(r.get('서비스명')), at=day(r.get('수정일시')),
+                        who=clean(r.get('지원대상')), cut=clean(r.get('선정기준')), what=clean(r.get('지원내용')),
+                        when=clean(r.get('신청기한')).replace('||', ', '), how=clean(r.get('신청방법')).replace('||', ', '), o=clean(r.get('소관기관명')),
+                        u=good_url(r.get('상세조회URL'))))
+    return chg, miss
+
+
+# ---------------------------------------------------------------- 고르고 합치기
+def choose(rows):
+    keep = []
+    for r in rows:
+        if not r['t'] or DROP.search(r['t']) or not (KEEP.search(r['t']) or KEEP_ORG.search(r['o'])): continue
+        r['u'] = good_url(r['u'])
+        if not r['u']: continue
+        if r['b']:
+            if r['b'] < TODAY.isoformat(): continue
+        else:
+            base = r['r'] or r['a']
+            if not base or base < (TODAY - dt.timedelta(days=NO_END_DAYS)).isoformat(): continue
+        keep.append(r)
+    return keep
+
+
+def main():
+    check = '--check' in sys.argv
+    try: old = json.load(open(OUT, encoding='utf-8'))
+    except (OSError, ValueError): old = {}
+    watch = json.load(open(os.path.join(HERE, 'watch.json'), encoding='utf-8'))
+    stamp = NOW.isoformat(timespec='minutes')
+    osrc = {s['id']: s for s in old.get('src', [])}
+    src = []; news = []; bad = 0
+
+    for sid, name, fn in (('kocca', '한국콘텐츠진흥원', from_kocca), ('biz', '기업마당', from_bizinfo)):
+        prev = [dict(dict(t='', o='', a='', b='', w='', u='', r='', d=''), **x) for x in old.get('news', []) if x.get('s') == sid]
+        info = dict(osrc.get(sid) or {}, id=sid, name=name)
+        try:
+            rows = fn()
+            if rows is None:
+                info['ok'] = None; print('%-14s 키가 없어 건너뜀' % name)
+            elif not rows:
+                raise Fail('받은 공고가 하나도 없음')
+            else:
+                got = choose(rows); info.update(ok=True, at=stamp, n=len(got)); info.pop('err', None)
+                prev = got; print('%-14s %d건을 받아 %d건을 고름' % (name, len(rows), len(got)))
+        except Fail as e:
+            bad += 1; info.update(ok=False, err=stamp); print('%-14s 받지 못함: %s' % (name, hide(e)))
+        news += prev if info['ok'] else choose(prev)      # 지난번 것을 쓸 때도 마감이 지난 것은 뺀다
+        src.append(info)
+
+    chg = old.get('chg', []); info = dict(osrc.get('gov24') or {}, id='gov24', name='정부24')
+    try:
+        got, miss = from_gov24(watch)
+        if got is None: info['ok'] = None; print('%-14s 키가 없어 건너뜀' % '정부24')
+        elif not got: raise Fail('이름이 맞는 제도가 하나도 없음')
+        else:
+            chg = got; info.update(ok=True, at=stamp, n=len(got)); info.pop('err', None)
+            print('%-14s 제도 %d가지 가운데 %d가지를 찾음' % ('정부24', len(watch), len(got)))
+            if miss and check: print('   찾지 못한 제도: ' + ', '.join(miss))
+    except Fail as e:
+        bad += 1; info.update(ok=False, err=stamp); print('%-14s 받지 못함: %s' % ('정부24', hide(e)))
+    src.append(info)
+
+    first = {x['id']: x.get('f') for x in old.get('news', [])}      # 처음 알게 된 날은 그대로 둔다
+    seen = set(); uniq = []
+    for x in news:
+        sq = squash(x['t']) + '|' + (x['b'] or '')
+        if x['id'] in seen or sq in seen: continue
+        seen.update((x['id'], sq)); x['f'] = first.get(x['id']) or x.get('f') or TODAY.isoformat(); uniq.append({k: v for k, v in x.items() if v})
+    uniq.sort(key=lambda x: (x.get('b') or '9999', x['t'])); uniq = uniq[:MAX_NEWS]
+    feed = dict(v=1, made=stamp, src=src, news=uniq, chg=chg)
+    txt = json.dumps(feed, ensure_ascii=False, separators=(',', ':'))
+    print('공고 %d건, 제도 %d가지, %.1f KB' % (len(uniq), len(chg), len(txt.encode()) / 1024))
+    if not check:
+        tmp = OUT + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f: f.write(txt)
+        os.replace(tmp, OUT)
+    # 하나라도 고장이면 실행을 '실패'로 끝내, 깃허브가 주인에게 메일로 알리게 한다. 받은 것은 이미 저장했다.
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

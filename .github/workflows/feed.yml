@@ -1,0 +1,39 @@
+# 하루 한 번 새 공고를 받아 feed.json 을 고친다.
+# 오래 돌아가게 하려고 남이 만든 부품(action)을 쓰지 않는다.
+name: 새 공고 받기
+on:
+  schedule:
+    - cron: '23 21 * * *'      # 한국 시각 아침 6시 23분 (정각은 붐벼서 피한다)
+  workflow_dispatch:            # 'Run workflow' 단추로 바로 돌릴 수도 있다
+permissions:
+  contents: write
+concurrency: feed
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 가져오기
+        env:
+          TOKEN: ${{ github.token }}
+        run: git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+      - name: 받기
+        id: collect
+        continue-on-error: true
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          BIZINFO_KEY: ${{ secrets.BIZINFO_KEY }}
+          KOCCA_KEY: ${{ secrets.KOCCA_KEY }}
+        run: python3 collect.py
+      - name: 저장
+        run: |
+          git config user.name  "feed"
+          git config user.email "feed@users.noreply.github.com"
+          git add feed.json
+          git diff --cached --quiet || git commit -m "새 공고 $(TZ=Asia/Seoul date +%F)"
+          git push
+      - name: 고장 알리기
+        if: steps.collect.outcome == 'failure'
+        run: |
+          echo "받지 못한 곳이 있습니다. '받기' 단계의 글을 보십시오. 인증키 기한이 지났을 수 있습니다."
+          exit 1
