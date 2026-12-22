@@ -163,6 +163,8 @@ def from_bizinfo():
                         o=clean(pick(r, 'excInsttNm') or pick(r, 'jrsdInsttNm', 'author')), a=a, b=b,
                         w='' if (a or b) else clean(raw, 40), u=u, r=day(pick(r, 'creatPnttm', 'pubDate')),
                         d=clean(pick(r, 'bsnsSumryCn', 'description'), 140), s='biz'))
+    if os.environ.get('FEED_SHOW') == 'true':              # 고르는 기준을 손볼 때, 받은 제목을 모두 찍어 본다
+        for x in out: print('@@%s|%s|%s|%s' % (x['b'] or x['w'], x['o'], x['t'], x['r']))
     return out
 
 

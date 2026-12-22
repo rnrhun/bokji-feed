@@ -5,6 +5,11 @@ on:
   schedule:
     - cron: '23 21 * * *'      # 한국 시각 아침 6시 23분 (정각은 붐벼서 피한다)
   workflow_dispatch:            # 'Run workflow' 단추로 바로 돌릴 수도 있다
+    inputs:
+      show:
+        description: 받은 제목을 모두 찍어 보기
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency: feed
@@ -24,6 +29,7 @@ jobs:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
           BIZINFO_KEY: ${{ secrets.BIZINFO_KEY }}
           KOCCA_KEY: ${{ secrets.KOCCA_KEY }}
+          FEED_SHOW: ${{ inputs.show }}
         run: python3 collect.py
       - name: 저장
         run: |
