@@ -19,7 +19,7 @@ concurrency: feed
 jobs:
   feed:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: 가져오기
         env:
@@ -44,7 +44,7 @@ jobs:
         env:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
           FEED_AGAIN: ${{ github.event_name == 'schedule' && '1' || '' }}
-          FEED_LIMIT: '900'
+          FEED_LIMIT: '1500'
         run: python3 town.py
       - name: 저장
         run: |

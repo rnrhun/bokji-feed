@@ -456,8 +456,9 @@ def alike(watch, miss, rows):
 
 def probe_busan():
     r = urllib.request.urlopen(urllib.request.Request('https://www.bscf.or.kr/view.do?no=1010', headers={'User-Agent': 'bokji-feed/1.0'}), timeout=40)
-    t = read(r); i = t.find('홍티아트센터'); print('@부산 %d자' % len(t))
-    for x in re.sub(r'\s+', ' ', t[max(0, i - 2500):i + 1800]).split('> <'): print('@부산 ' + x[:400])
+    t = re.sub(r'\s+', ' ', read(r)); L = [m.start() for m in re.finditer('레지던시 예술인 모집|상시모집', t)]
+    print('@부산 %d자 %s pbancSn %d번' % (len(t), L, t.count('pbancSn')))
+    for i in L[-1:]: print('@부산 앞 ' + t[max(0, i - 3200):i]); print('@부산 뒤 ' + t[i:i + 2600])
 
 
 def probe():
