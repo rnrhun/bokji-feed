@@ -1,20 +1,21 @@
 # -*- coding: utf-8 -*-
 """복지생존백과 새 공고 수집기
 
-공공 자료(정부24, 기업마당, 한국콘텐츠진흥원)를 받아 창작자에게 맞는 것만 골라 feed.json 하나로 만든다.
+공공 자료(정부24, 기업마당, 한국콘텐츠진흥원, K-Startup, 마이홈)를 받아 창작자에게 맞는 것만 골라 feed.json 하나로 만든다.
 파이썬 기본 기능만 쓴다. 따로 설치할 것이 없다.
 
   python3 collect.py                실제로 받아서 feed.json 을 고친다
   python3 collect.py --check        받아 보기만 하고 파일은 고치지 않는다
 
 인증키는 환경 변수로만 받는다. 파일에 적지 않고, 화면에도 찍지 않는다.
-  DATA_GO_KR_KEY   공공데이터포털 (정부24 공공서비스 정보)
+  DATA_GO_KR_KEY   공공데이터포털 (정부24 공공서비스 정보, 마이홈 공공주택 모집공고, K-Startup 사업공고). 키는 하나지만 자료마다 활용신청을 따로 한다
   BIZINFO_KEY      기업마당 (지원사업정보)
   KOCCA_KEY        한국콘텐츠진흥원 (지원사업공고)
 없는 키는 건너뛴다. 한 곳이 고장 나면 그곳 것은 지난번에 받은 것을 그대로 두고 나머지만 고친다.
 """
 import json, os, re, sys, time, html, datetime as dt
 import urllib.request, urllib.parse, urllib.error
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -27,6 +28,10 @@ OUT = os.environ.get('FEED_OUT', os.path.join(HERE, 'feed.json'))
 GOV24 = os.environ.get('GOV24_URL', 'https://api.odcloud.kr/api/gov24/v3/serviceList')
 BIZ = os.environ.get('BIZINFO_URL', 'https://www.bizinfo.go.kr/uss/rss/bizinfoApi.do')
 KOCCA = os.environ.get('KOCCA_URL', 'https://kocca.kr/api/pims/List.do')
+
+MYHOME = os.environ.get('MYHOME_URL', 'https://apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList')
+
+KSTART = os.environ.get('KSTART_URL', 'https://apis.data.go.kr/B552735/kisedKstartupService02/getAnnouncementInformation02')
 
 NO_END_DAYS = 45      # 마감일이 없는 공고는 올라온 날부터 이만큼만 보여 준다
 MAX_NEWS = 200        # 앱이 무거워지지 않게
@@ -47,6 +52,10 @@ FAIR_OK = re.compile(r'도서전|북페어|출판|웹툰|만화|캐릭터|라이
 
 class Fail(Exception):
     pass
+
+
+class NotYet(Fail):
+    """키는 있지만 그 자료의 활용신청을 아직 하지 않았다."""
 
 
 def hide(text):
@@ -204,6 +213,101 @@ def from_kocca():
     return out
 
 
+DENIED = re.compile(r'HTTP 40[13]|ACCESS_DENIED|NOT_REGISTERED|PERMISSION_DENIED|등록되지|유효하지')
+
+
+def ask(info, url, params):
+    """공공데이터포털은 자료마다 활용신청을 따로 받는다. 한 번도 받아 본 적이 없는 자료가 막히면 고장으로 치지 않는다."""
+    try: return get(url, params)
+    except Fail as e:
+        if DENIED.search(str(e)) and not info.get('at'): raise NotYet(str(e))
+        raise
+
+
+SIDO = [('서울', '서울'), ('부산', '부산'), ('대구', '대구'), ('인천', '인천'), ('대전', '대전'), ('울산', '울산'), ('세종', '세종'), ('경기', '경기'), ('강원', '강원'),
+        ('충청북도', '충북'), ('충북', '충북'), ('충청남도', '충남'), ('충남', '충남'), ('전북', '전북'), ('전라북도', '전북'), ('전남', '전남'), ('전라남도', '전남'), ('광주', '광주'),
+        ('경상북도', '경북'), ('경북', '경북'), ('경상남도', '경남'), ('경남', '경남'), ('제주', '제주')]
+
+
+def sido(name, city=''):
+    """'경기도'를 '경기'로. 전남광주통합특별시는 구 이름이 있으면 광주로 본다."""
+    if name.startswith('전남광주'): return '광주' if city.endswith('구') else '전남'
+    for a, b in SIDO:
+        if name.startswith(a): return b
+    return ''
+
+
+def won(v):
+    v = re.sub(r'[^0-9]', '', str(v or ''))
+    return int(v) if v else 0
+
+
+def from_myhome(info):
+    """마이홈의 공공임대주택 모집공고. 단지마다 한 줄씩 오므로 공고 하나로 묶는다. 접수가 끝난 것은 버린다."""
+    k = key('DATA_GO_KR_KEY')
+    if not k: return None
+    a = (TODAY.replace(day=1) - dt.timedelta(days=240)).strftime('%Y%m')      # 상시모집은 몇 달 전에 낸 공고가 아직 살아 있다
+    rows = []; page = 1; total = None
+    while page <= 60:
+        d = ask(info, MYHOME, {'serviceKey': k, 'pageNo': page, 'numOfRows': 500, 'yearMtBegin': a, 'yearMtEnd': TODAY.strftime('%Y%m')})
+        d = d.get('response', d) if isinstance(d, dict) else {}
+        code = str((d.get('header') or {}).get('resultCode', ''))
+        if code not in ('00', '0', '03', ''):
+            m = '%s %s' % (code, (d.get('header') or {}).get('resultMsg'))
+            raise (NotYet if DENIED.search(m) and not info.get('at') else Fail)('마이홈: ' + m)
+        body = d.get('body') or {}
+        got = body.get('item') or (body.get('items') or {}) or []
+        if isinstance(got, dict): got = got.get('item', [got] if got.get('pblancId') else [])
+        if isinstance(got, dict): got = [got]
+        rows += got; total = won(body.get('totalCount'))
+        if not got or len(rows) >= total: break
+        page += 1
+    if not rows: raise Fail('마이홈: 받은 공고가 하나도 없음')
+    if total and len(rows) < total * .9: raise Fail('마이홈: %d건 가운데 %d건만 받음' % (total, len(rows)))
+    old = {str(r.get('beforePblancId')) for r in rows if r.get('beforePblancId')}      # 정정공고가 나오면 앞 공고는 버린다
+    by = {}
+    for r in rows: by.setdefault(str(r.get('pblancId')), []).append(r)
+    out = []
+    for i, g in by.items():
+        r = g[0]; b = max(day(x.get('endDe')) for x in g); s = min([day(x.get('beginDe')) for x in g if day(x.get('beginDe'))] or [''])
+        t = clean(r.get('pblancNm'))
+        if i in old or not i or not t or not b or b < TODAY.isoformat(): continue
+        at = {}
+        for x in g:
+            q = sido(clean(x.get('brtcNm')), clean(x.get('signguNm')))
+            if q: at.setdefault(q, []).append(clean(x.get('signguNm')))
+        if not at:
+            m = re.search(r'\[\s*(서울|부산|대구|인천|대전|울산|세종|경기|강원|충북|충남|전북|전남|광주|경북|경남|제주)', t)
+            if m: at[m.group(1)] = []
+        u = good_url(pick(r, 'pcUrl')) or 'https://www.myhome.go.kr/hws/portal/sch/selectRsdtRcritNtcDetailView.do?pblancId=' + urllib.parse.quote(i)
+        dep = [won(x.get('rentGtn')) for x in g if won(x.get('rentGtn'))]; rent = [won(x.get('mtRntchrg')) for x in g if won(x.get('mtRntchrg'))]
+        out.append(dict(id='h' + i, t=t, o=clean(r.get('suplyInsttNm')), k=clean(r.get('suplyTyNm')).replace('(예비)', '').replace('다가구임대', '매입임대'), h=clean(r.get('houseTyNm')), p=sorted(at),
+                        g=sorted({c for v in at.values() for c in v if c})[:12], a=s, b=b, n=sum(won(x.get('sumSuplyCo')) for x in g),
+                        d=min(dep) if dep else 0, m=min(rent) if rent else 0, u=u))
+    print('   마이홈 %d줄, 공고 %d건' % (len(rows), len(by)))
+    return sorted(out, key=lambda x: (x['b'], x['t']))[:400]
+
+
+def from_kstartup(info):
+    """창업진흥원 K-Startup 의 모집 중인 사업공고."""
+    k = key('DATA_GO_KR_KEY')
+    if not k: return None
+    out = []; page = 1
+    while page <= 20:
+        d = ask(info, KSTART, {'serviceKey': k, 'page': page, 'perPage': 100, 'returnType': 'json', 'cond[rcrt_prgs_yn::EQ]': 'Y'})
+        rows = d.get('data') if isinstance(d, dict) else None
+        if rows is None: raise Fail('K-Startup: ' + str(d)[:120])
+        for r in rows:
+            t = clean(pick(r, 'biz_pbanc_nm', 'intg_pbanc_biz_nm'))
+            u = str(pick(r, 'detl_pg_url') or '')
+            if u and not u.startswith('http'): u = 'https://' + u.lstrip('/')
+            out.append(dict(id='s' + str(pick(r, 'pbanc_sn') or squash(t)), t=t, o=clean(pick(r, 'pbanc_ntrp_nm', 'sprv_inst')), a=day(pick(r, 'pbanc_rcpt_bgng_dt')), b=day(pick(r, 'pbanc_rcpt_end_dt')),
+                            w='', u=u, r='', d=clean(pick(r, 'pbanc_ctnt'), 140), s='kstartup'))
+        if len(rows) < 100 or page * 100 >= won(d.get('matchCount') or d.get('totalCount')): break
+        page += 1
+    return out
+
+
 def org_hit(a, b):
     """기관 이름이 서로 통하는가. '보건복지부 · 시군구' 처럼 여럿이면 하나만 맞아도 된다."""
     xs = [re.sub(r'\s', '', x) for x in re.split(r'[·,/]', a) if len(x.strip()) > 1]
@@ -211,13 +315,13 @@ def org_hit(a, b):
     return any(x in b or b in x for x in xs if x and b)
 
 
-def from_gov24(watch):
+def from_gov24(watch, info):
     """정부24 전체 목록을 받아, 앱에 있는 제도와 이름이 같은 것만 남긴다."""
     k = key('DATA_GO_KR_KEY')
     if not k: return None, None
     rows = []; page = 1; total = None
     while page <= 60:
-        d = get(GOV24, {'serviceKey': k, 'page': page, 'perPage': 500, 'returnType': 'JSON'})
+        d = ask(info, GOV24, {'serviceKey': k, 'page': page, 'perPage': 500, 'returnType': 'JSON'})
         if 'data' not in d: raise Fail('정부24: ' + str(d)[:120])
         rows += d['data']; total = int(d.get('totalCount') or 0)
         if not d['data'] or len(rows) >= total: break
@@ -241,6 +345,32 @@ def from_gov24(watch):
                         when=clean(r.get('신청기한')).replace('||', ', '), how=clean(r.get('신청방법')).replace('||', ', '), o=clean(r.get('소관기관명')),
                         u=good_url(r.get('상세조회URL'))))
     return chg, miss
+
+
+def probe():
+    """손으로 돌릴 때만 쓴다. 공공데이터포털의 자료마다 건수와 첫 줄을 찍어, 어떤 이름의 칸이 오는지 확인한다."""
+    k = key('DATA_GO_KR_KEY')
+    if not k: return
+    ym = TODAY.strftime('%Y%m'); A = 'https://apis.data.go.kr/'
+    for name, url, q in (
+            ('마이홈', MYHOME, dict(pageNo=1, numOfRows=2, yearMtBegin=ym, yearMtEnd=ym)),
+            ('정부24', GOV24, dict(page=1, perPage=1, returnType='JSON')),
+            ('K-Startup', KSTART, {'page': 1, 'perPage': 1, 'returnType': 'json', 'cond[rcrt_prgs_yn::EQ]': 'Y'}),
+            ('중앙부처복지', A + 'B554287/NationalWelfareInformationsV001/NationalWelfarelistV001', dict(callTp='L', pageNo=1, numOfRows=1, srchKeyCode='003')),
+            ('지자체복지', A + 'B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist', dict(pageNo=1, numOfRows=1)),
+            ('부산문화재단', A + '6260000/CultFndBidService/getCultFndBid', dict(pageNo=1, numOfRows=2, resultType='json')),
+            ('국고보조금', A + '1051000/MoefOpenAPI2025/T_OPD_ASBS_PBNS_UNITY', dict(pageNo=1, numOfRows=1, resultType='JSON', bsnsyear=str(TODAY.year))),
+            ('정책뉴스', A + '1371000/policyNewsService2/policyNewsList2', dict(startDate=(TODAY - dt.timedelta(days=1)).strftime('%Y%m%d'), endDate=TODAY.strftime('%Y%m%d')))):
+        try:
+            u = url + '?' + urllib.parse.urlencode(dict(q, serviceKey=k), safe='')
+            with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'bokji-feed/1.0'}), timeout=40) as r: raw = r.read().decode('utf-8', 'replace')
+            if raw.lstrip().startswith('<'):
+                def tree(e): return {c.tag: tree(c) for c in e} if len(e) else clean(e.text, 60)
+                raw = json.dumps(tree(ET.fromstring(raw)), ensure_ascii=False)
+            else: raw = json.dumps(json.loads(raw), ensure_ascii=False)
+            print('@살핌 %s %d자 %s' % (name, len(raw), raw[:2600].replace(k, '***').replace(urllib.parse.quote(k, safe=''), '***')))
+        except urllib.error.HTTPError as e: print('@살핌 %s HTTP %s %s' % (name, e.code, hide(e.read().decode('utf-8', 'replace')[:200])))
+        except Exception as e: print('@살핌 %s %s' % (name, hide(type(e).__name__ + ' ' + str(e))))
 
 
 # ---------------------------------------------------------------- 고르고 합치기
@@ -272,17 +402,18 @@ def main():
 
     # 하루에 세 번 시도한다. 앞 차례에 이미 다 받았으면 뒤 차례는 아무것도 하지 않고 끝낸다.
     if os.environ.get('FEED_AGAIN') and not check:
-        need = [i for i, k in (('kocca', 'KOCCA_KEY'), ('biz', 'BIZINFO_KEY'), ('gov24', 'DATA_GO_KR_KEY')) if key(k)]
+        need = [i for i, k in (('kocca', 'KOCCA_KEY'), ('biz', 'BIZINFO_KEY'), ('gov24', 'DATA_GO_KR_KEY'), ('myhome', 'DATA_GO_KR_KEY'), ('kstartup', 'DATA_GO_KR_KEY')) if key(k) and (osrc.get(i, {}).get('at') or osrc.get(i, {}).get('err'))]
         if need and all(osrc.get(i, {}).get('ok') and str(osrc[i].get('at', ''))[:10] == TODAY.isoformat() for i in need):
             print('오늘 것은 이미 다 받았음'); return 0
 
+    if os.environ.get('FEED_SHOW') == 'true': probe()
     src = []; news = []; bad = 0
 
-    for sid, name, fn in (('kocca', '한국콘텐츠진흥원', from_kocca), ('biz', '기업마당', from_bizinfo)):
+    for sid, name, fn in (('kocca', '한국콘텐츠진흥원', from_kocca), ('biz', '기업마당', from_bizinfo), ('kstartup', 'K-Startup', from_kstartup)):
         prev = [dict(dict(t='', o='', a='', b='', w='', u='', r='', d=''), **x) for x in old.get('news', []) if x.get('s') == sid]
         info = dict(osrc.get(sid) or {}, id=sid, name=name)
         try:
-            rows = fn()
+            rows = fn(info) if sid == 'kstartup' else fn()
             if rows is None:
                 info['ok'] = None; print('%-14s 키가 없어 건너뜀' % name)
             elif not rows:
@@ -290,6 +421,8 @@ def main():
             else:
                 got = choose(rows); info.update(ok=True, at=stamp, n=len(got)); info.pop('err', None)
                 prev = got; print('%-14s %d건을 받아 %d건을 고름' % (name, len(rows), len(got)))
+        except NotYet:
+            info['ok'] = None; print('%-14s 활용신청을 아직 하지 않아 건너뜀' % name)
         except Fail as e:
             bad += 1; info.update(ok=False, err=stamp); print('%-14s 받지 못함: %s' % (name, hide(e)))
         news += prev if info['ok'] else choose(prev)      # 지난번 것을 쓸 때도 마감이 지난 것은 뺀다
@@ -297,15 +430,31 @@ def main():
 
     chg = old.get('chg', []); info = dict(osrc.get('gov24') or {}, id='gov24', name='정부24')
     try:
-        got, miss = from_gov24(watch)
+        got, miss = from_gov24(watch, info)
         if got is None: info['ok'] = None; print('%-14s 키가 없어 건너뜀' % '정부24')
         elif not got: raise Fail('이름이 맞는 제도가 하나도 없음')
         else:
             chg = got; info.update(ok=True, at=stamp, n=len(got)); info.pop('err', None)
             print('%-14s 제도 %d가지 가운데 %d가지를 찾음' % ('정부24', len(watch), len(got)))
             if miss and check: print('   찾지 못한 제도: ' + ', '.join(miss))
+    except NotYet:
+        info['ok'] = None; print('%-14s 활용신청을 아직 하지 않아 건너뜀' % '정부24')
     except Fail as e:
         bad += 1; info.update(ok=False, err=stamp); print('%-14s 받지 못함: %s' % ('정부24', hide(e)))
+    src.append(info)
+
+    home = [x for x in old.get('home', []) if str(x.get('b')) >= TODAY.isoformat()]      # 못 받은 날에는 지난번 것에서 끝난 것만 뺀다
+    info = dict(osrc.get('myhome') or {}, id='myhome', name='마이홈')
+    try:
+        got = from_myhome(info)
+        if got is None: info['ok'] = None; print('%-14s 키가 없어 건너뜀' % '마이홈')
+        else:
+            home = [{k: v for k, v in x.items() if v} for x in got]; info.update(ok=True, at=stamp, n=len(home)); info.pop('err', None)
+            print('%-14s 접수가 끝나지 않은 공고 %d건' % ('마이홈', len(home)))
+    except NotYet:
+        info['ok'] = None; print('%-14s 활용신청을 아직 하지 않아 건너뜀' % '마이홈')
+    except Fail as e:
+        bad += 1; info.update(ok=False, err=stamp); print('%-14s 받지 못함: %s' % ('마이홈', hide(e)))
     src.append(info)
 
     first = {x['id']: x.get('f') for x in old.get('news', [])}      # 처음 알게 된 날은 그대로 둔다
@@ -315,9 +464,9 @@ def main():
         if x['id'] in seen or sq in seen: continue
         seen.update((x['id'], sq)); x['f'] = first.get(x['id']) or x.get('f') or TODAY.isoformat(); uniq.append({k: v for k, v in x.items() if v})
     uniq.sort(key=lambda x: (x.get('b') or '9999', x['t'])); uniq = uniq[:MAX_NEWS]
-    feed = dict(v=1, made=stamp, src=src, news=uniq, chg=chg)
+    feed = dict(v=1, made=stamp, src=src, news=uniq, chg=chg, home=home)
     txt = json.dumps(feed, ensure_ascii=False, separators=(',', ':'))
-    print('공고 %d건, 제도 %d가지, %.1f KB' % (len(uniq), len(chg), len(txt.encode()) / 1024))
+    print('공고 %d건, 제도 %d가지, 집 %d건, %.1f KB' % (len(uniq), len(chg), len(home), len(txt.encode()) / 1024))
     if not check:
         tmp = OUT + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f: f.write(txt)
