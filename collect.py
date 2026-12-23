@@ -345,18 +345,20 @@ def from_artjob(info):
     """예술경영지원센터 아트모아의 문화예술 일자리. 새것부터 온다. 접수가 끝난 것과 창작자에게 먼 자리는 뺀다."""
     K = culture_keys()
     if not K: return None
-    rows = []; page = 1
-    while page <= 5:
+    rows = []; page = 1; n = 0; rest = float(os.environ.get('FEED_WAIT', '4')) * 3      # 10초에 한 번만 받아 준다
+    while page <= 2:
         d = err = None
         for k in list(K):
-            try: d = get(CULTURE + 'API_CIA_077/request', dict(serviceKey=k, numOfRows=100, pageNo=page, keyword='')); K = [k]; break
+            if n: time.sleep(rest)
+            n += 1
+            try: d = get(CULTURE + 'API_CIA_077/request', dict(serviceKey=k, numOfRows=200, pageNo=page, keyword='')); K = [k]; break
             except Fail as e: err = e       # 다른 자료의 키이면 401 이 온다
         if d is None: raise err
         got = (((d.get('response') or {}).get('body') or {}).get('items') or {}) if isinstance(d, dict) else {}
         got = got.get('item', []) if isinstance(got, dict) else got
         if isinstance(got, dict): got = [got]
         rows += got; page += 1
-        if len(got) < 100: break
+        if len(got) < 200: break
     if not rows: raise Fail('아트모아: 받은 자리가 하나도 없음')
     out = []; seen = set()
     for r in rows:
