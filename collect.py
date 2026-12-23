@@ -480,54 +480,6 @@ def probe():
         except Exception as e: print('@살핌 %s %s' % (name, hide(type(e).__name__ + ' ' + str(e))))
 
 
-def pull(name, url, q, tries=3):
-    """살핌에서 쓰는 받기. XML 이든 JSON 이든 사전으로 돌려준다."""
-    for n in range(tries):
-        try:
-            u = url + '?' + urllib.parse.urlencode(q)
-            with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'bokji-feed/1.0', 'Accept': 'application/json'}), timeout=60) as r: raw = read(r)
-            if raw.lstrip().startswith('<'):
-                def tree(e):
-                    if not len(e): return e.text or ''
-                    d = {}
-                    for c in e:
-                        v = tree(c)
-                        if c.tag in d: d[c.tag] = (d[c.tag] if isinstance(d[c.tag], list) else [d[c.tag]]) + [v]
-                        else: d[c.tag] = v
-                    return d
-                return tree(ET.fromstring(raw))
-            return json.loads(raw)
-        except Exception as e: err = hide(type(e).__name__ + ' ' + str(e)); time.sleep(3)
-    print('@살핌2 %s 못 받음 %s' % (name, err)); return None
-
-
-def rows_in(d):
-    """겹겹이 싸인 대답에서 목록을 꺼낸다."""
-    if isinstance(d, list): return [x for x in d if isinstance(x, dict)]
-    if isinstance(d, dict):
-        for v in d.values():
-            r = rows_in(v)
-            if r: return r
-        for k in ('item', 'servList'):
-            if isinstance(d.get(k), dict): return [d[k]]
-    return []
-
-
-def look():
-    global START
-    k = key('DATA_GO_KR_KEY'); A = 'https://apis.data.go.kr/'
-    short = lambda r: ' | '.join('%s=%s' % (a, clean(b, 70).replace('\n', ' ')) for a, b in r.items() if b not in (None, '') and a not in ('description', 'inqryCn', 'imageObject'))
-    L = []
-    for pg in range(1, 60):
-        d = pull('지자체', A + 'B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist', dict(serviceKey=k, pageNo=pg, numOfRows=100))
-        R = rows_in(d) if d else []; L += R
-        if len(R) < 100: break
-    print('@살핌2 지자체 %d줄' % len(L))
-    for r in L:
-        if re.search(r'예술|작가|창작|문학|출판|만화|웹툰|문인|공연|음악|미술|프리랜서', str(r.get('servNm')) + str(r.get('servDgst'))): print('@줄 지자체 %s' % short(r))
-    START = time.monotonic()
-
-
 # ---------------------------------------------------------------- 고르고 합치기
 def choose(rows):
     keep = []
@@ -561,7 +513,7 @@ def main():
         if need and all(osrc.get(i, {}).get('ok') and str(osrc[i].get('at', ''))[:10] == TODAY.isoformat() for i in need):
             print('오늘 것은 이미 다 받았음'); return 0
 
-    if os.environ.get('FEED_SHOW') == 'true': look()
+    if os.environ.get('FEED_SHOW') == 'true': probe()
     src = []; news = []; bad = 0
 
     for sid, name, fn in (('kocca', '한국콘텐츠진흥원', from_kocca), ('biz', '기업마당', from_bizinfo), ('kstartup', 'K-Startup', from_kstartup)):
