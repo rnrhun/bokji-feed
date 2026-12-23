@@ -32,6 +32,8 @@ jobs:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
           BIZINFO_KEY: ${{ secrets.BIZINFO_KEY }}
           KOCCA_KEY: ${{ secrets.KOCCA_KEY }}
+          CULTURE_JOB: ${{ secrets.CULTURE_JOB }}
+          CULTURE_PRESS: ${{ secrets.CULTURE_PRESS }}
           CULTURE_KEYS: ${{ secrets.CULTURE_KEYS }}
           FEED_SHOW: ${{ inputs.show }}
           FEED_AGAIN: ${{ github.event_name == 'schedule' && '1' || '' }}

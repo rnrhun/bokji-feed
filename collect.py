@@ -60,6 +60,13 @@ class NotYet(Fail):
     """키는 있지만 그 자료의 활용신청을 아직 하지 않았다."""
 
 
+def culture_keys():
+    """문화데이터광장은 자료마다 키가 다르다. 따로 넣어도, 한 칸에 모아 넣어도, 서로 바꿔 넣어도 된다."""
+    out = []
+    for n in ('CULTURE_JOB', 'CULTURE_PRESS', 'CULTURE_KEYS'): out += [k for k in (os.environ.get(n) or '').split() if k not in out]
+    return out
+
+
 def hide(text):
     """잘못되었을 때 찍는 글에 인증키가 섞이지 않게 한다."""
     t = str(text)
@@ -68,7 +75,7 @@ def hide(text):
         if v:
             for x in {v, urllib.parse.quote(v, safe=''), urllib.parse.unquote(v)}:
                 t = t.replace(x, '***')
-    for v in (os.environ.get('CULTURE_KEYS') or '').split():
+    for v in culture_keys():
         for x in {v, urllib.parse.quote(v, safe='')}: t = t.replace(x, '***')
     return t[:300]
 
@@ -407,7 +414,7 @@ def probe():
         except Exception as e: print('@살핌 %s %s' % (name, hide(type(e).__name__ + ' ' + str(e))))
     # 문화데이터광장은 자료마다 키가 다르다. 두 키를 한 칸에 줄을 바꿔 넣게 하고, 어느 것이 어느 자료의 키인지는 여기서 맞춰 본다.
     for name, url in (('문화일자리', CULTURE + 'API_CIA_077/request'), ('문체부보도', CULTURE + PRESS)):
-        for i, k in enumerate((os.environ.get('CULTURE_KEYS') or '').split()):
+        for i, k in enumerate(culture_keys()):
             try:
                 u = url + '?' + urllib.parse.urlencode(dict(serviceKey=k, numOfRows=2, pageNo=1, keyword=''))
                 with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'bokji-feed/1.0', 'Accept': 'application/json'}), timeout=40) as r: raw = read(r)
