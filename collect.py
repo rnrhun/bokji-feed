@@ -31,6 +31,7 @@ KOCCA = os.environ.get('KOCCA_URL', 'https://kocca.kr/api/pims/List.do')
 
 MYHOME = os.environ.get('MYHOME_URL', 'https://apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList')
 
+KOCCA_RSS = os.environ.get('KOCCA_RSS_URL', 'https://www.kocca.kr/xml/rss/rss_pims.xml')
 KSTART = os.environ.get('KSTART_URL', 'https://apis.data.go.kr/B552735/kisedKstartupService02/getAnnouncementInformation02')
 
 CULTURE = os.environ.get('CULTURE_URL', 'https://api.kcisa.kr/')
@@ -215,9 +216,29 @@ def from_bizinfo():
     return out
 
 
+def from_kocca_rss():
+    """콘텐츠진흥원이 누구나 받아 보라고 열어 둔 지원사업 RSS. 지금 접수 중인 공고의 제목, 주소, 올린 날만 온다. 마감일은 없다.
+    오픈 API 는 이용약관이 결과를 저장하거나 전송하지 못하게 해서 쓰지 않는다."""
+    err = None
+    for n in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(KOCCA_RSS, headers={'User-Agent': 'bokji-feed/1.0'}), timeout=40) as r: raw = read(r)
+            root = ET.fromstring(raw); break
+        except Exception as e:
+            err = e; time.sleep(float(os.environ.get('FEED_WAIT', '4')) * (n + 1))
+    else: raise Fail('콘텐츠진흥원 RSS: %s %s' % (type(err).__name__, err))
+    if root.find('channel') is None: raise Fail('콘텐츠진흥원 RSS: 모양이 바뀜')
+    out = []
+    for i in root.iter('item'):
+        u = (i.findtext('link') or '').strip(); m = re.search(r'intcNo=(\w+)', u); d = i.findtext('pupDate') or i.findtext('pubDate') or ''
+        if m: u = 'https://www.kocca.kr/kocca/pims/view.do?intcNo=%s&menuNo=204104' % m.group(1)
+        out.append(dict(id='k' + (m.group(1) if m else squash(i.findtext('title') or '')), t=re.sub(r'\s*\(?[^\s()]*\.\.\.$', ' …', clean(i.findtext('title'))), o='한국콘텐츠진흥원', a='', b='', w='접수 중', u=u, r=day(d), d='', s='kocca'))
+    return out
+
+
 def from_kocca():
     k = key('KOCCA_KEY')
-    if not k: return None
+    if not k: return from_kocca_rss()
     out = []; page = 1
     since = (TODAY - dt.timedelta(days=120)).strftime('%Y%m%d')
     while page <= 10:
@@ -472,7 +493,7 @@ def choose(rows):
         else:
             base = r['r'] or r['a']
             # 기업마당은 접수 중인 것만 주므로 '예산 소진 시까지'나 '상시'라고 적혀 있으면 오래되었어도 둔다
-            days = 366 if r['s'] == 'biz' and r['w'] else NO_END_DAYS
+            days = 366 if r['s'] in ('biz', 'kocca') and r['w'] else NO_END_DAYS
             if not base or base < (TODAY - dt.timedelta(days=days)).isoformat(): continue
         keep.append(r)
     return keep
@@ -502,7 +523,7 @@ def main():
             rows = fn(info) if sid == 'kstartup' else fn()
             if rows is None:
                 info['ok'] = None; print('%-14s 키가 없어 건너뜀' % name)
-            elif not rows:
+            elif not rows and sid != 'kocca':      # 콘텐츠진흥원은 접수 중인 공고가 하나도 없는 때가 있다
                 raise Fail('받은 공고가 하나도 없음')
             else:
                 got = choose(rows); info.update(ok=True, at=stamp, n=len(got)); info.pop('err', None)
