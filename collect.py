@@ -344,7 +344,22 @@ def from_gov24(watch, info):
                         who=clean(r.get('지원대상')), cut=clean(r.get('선정기준')), what=clean(r.get('지원내용')),
                         when=clean(r.get('신청기한')).replace('||', ', '), how=clean(r.get('신청방법')).replace('||', ', '), o=clean(r.get('소관기관명')),
                         u=good_url(r.get('상세조회URL'))))
+    if os.environ.get('FEED_SHOW') == 'true': alike(watch, miss, rows)
     return chg, miss
+
+
+def alike(watch, miss, rows):
+    """손으로 돌릴 때만 쓴다. 이름이 달라 못 찾은 제도마다 정부24에서 비슷한 이름을 찾아 찍는다. 사람이 보고 watch.json 에 id 를 적는다."""
+    def bits(x): x = squash(x); return {x[i:i + 2] for i in range(len(x) - 1)}
+    B = [(bits(str(r.get('서비스명'))), r) for r in rows]; org = {w['n']: w['o'] for w in watch}
+    for n in miss:
+        q = bits(re.sub(r'\(.*?\)', '', n)); S = []
+        for b, r in B:
+            c = len(q & b)
+            if c < 2: continue
+            S.append((c * 2 / (len(q) + len(b)) + (.25 if org_hit(org[n], str(r.get('소관기관명'))) else 0), r))
+        S.sort(key=lambda x: -x[0])
+        print('@비슷 %s [%s] => %s' % (n, org[n], ' / '.join('%.2f %s %s(%s)' % (c, r.get('서비스ID'), r.get('서비스명'), r.get('소관기관명')) for c, r in S[:4])))
 
 
 def probe():
