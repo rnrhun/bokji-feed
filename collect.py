@@ -33,6 +33,8 @@ MYHOME = os.environ.get('MYHOME_URL', 'https://apis.data.go.kr/1613000/HWSPR02/r
 
 KSTART = os.environ.get('KSTART_URL', 'https://apis.data.go.kr/B552735/kisedKstartupService02/getAnnouncementInformation02')
 
+CULTURE = os.environ.get('CULTURE_URL', 'https://api.kcisa.kr/'); PRESS = 'API_CNV_046/request'
+
 NO_END_DAYS = 45      # 마감일이 없는 공고는 올라온 날부터 이만큼만 보여 준다
 MAX_NEWS = 200        # 앱이 무거워지지 않게
 
@@ -66,6 +68,8 @@ def hide(text):
         if v:
             for x in {v, urllib.parse.quote(v, safe=''), urllib.parse.unquote(v)}:
                 t = t.replace(x, '***')
+    for v in (os.environ.get('CULTURE_KEYS') or '').split():
+        for x in {v, urllib.parse.quote(v, safe='')}: t = t.replace(x, '***')
     return t[:300]
 
 
@@ -401,6 +405,14 @@ def probe():
             print('@살핌 %s %d자 %s' % (name, len(raw), raw[:2600].replace(k, '***').replace(urllib.parse.quote(k, safe=''), '***')))
         except urllib.error.HTTPError as e: print('@살핌 %s HTTP %s %s' % (name, e.code, hide(e.read().decode('utf-8', 'replace')[:200])))
         except Exception as e: print('@살핌 %s %s' % (name, hide(type(e).__name__ + ' ' + str(e))))
+    # 문화데이터광장은 자료마다 키가 다르다. 두 키를 한 칸에 줄을 바꿔 넣게 하고, 어느 것이 어느 자료의 키인지는 여기서 맞춰 본다.
+    for name, url in (('문화일자리', CULTURE + 'API_CIA_077/request'), ('문체부보도', CULTURE + PRESS)):
+        for i, k in enumerate((os.environ.get('CULTURE_KEYS') or '').split()):
+            try:
+                u = url + '?' + urllib.parse.urlencode(dict(serviceKey=k, numOfRows=2, pageNo=1, keyword=''))
+                with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'bokji-feed/1.0', 'Accept': 'application/json'}), timeout=40) as r: raw = read(r)
+                print('@살핌 %s 키%d %d자 %s' % (name, i + 1, len(raw), re.sub(r'\s+', ' ', raw[:2600]).replace(k, '***')))
+            except Exception as e: print('@살핌 %s 키%d %s' % (name, i + 1, hide(type(e).__name__ + ' ' + str(e))))
 
 
 # ---------------------------------------------------------------- 고르고 합치기

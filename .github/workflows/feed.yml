@@ -32,6 +32,7 @@ jobs:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
           BIZINFO_KEY: ${{ secrets.BIZINFO_KEY }}
           KOCCA_KEY: ${{ secrets.KOCCA_KEY }}
+          CULTURE_KEYS: ${{ secrets.CULTURE_KEYS }}
           FEED_SHOW: ${{ inputs.show }}
           FEED_AGAIN: ${{ github.event_name == 'schedule' && '1' || '' }}
         run: python3 collect.py
