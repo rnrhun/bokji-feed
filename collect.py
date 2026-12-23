@@ -69,14 +69,29 @@ def hide(text):
     return t[:300]
 
 
+START = time.monotonic()
+LIMIT = float(os.environ.get('FEED_LIMIT', '600'))      # 모두 합쳐 10분. 넘으면 남은 곳은 지난번 것을 그대로 두고 저장까지 마친다
+SLOW = float(os.environ.get('FEED_SLOW', '75'))         # 한 번 받는 데 걸려도 되는 시간
+
+
+def read(r):
+    """대답을 아주 조금씩 흘려보내는 곳에 붙들리지 않게 한다."""
+    t = time.monotonic(); b = []
+    while True:
+        x = r.read1(65536)
+        if not x: return b''.join(b).decode('utf-8', 'replace')
+        b.append(x)
+        if time.monotonic() - t > SLOW: raise TimeoutError('너무 느림')
+
+
 def get(url, params, tries=3):
     q = urllib.parse.urlencode(params, safe='')
     req = urllib.request.Request(url + '?' + q, headers={'User-Agent': 'bokji-feed/1.0', 'Accept': 'application/json'})
     last = None
     for n in range(tries):
+        if time.monotonic() - START > LIMIT: raise last or Fail('정해 둔 시간을 넘김')
         try:
-            with urllib.request.urlopen(req, timeout=40) as r:
-                raw = r.read().decode('utf-8', 'replace')
+            with urllib.request.urlopen(req, timeout=40) as r: raw = read(r)
             break
         except urllib.error.HTTPError as e:
             body = ''
