@@ -33,7 +33,7 @@ MYHOME = os.environ.get('MYHOME_URL', 'https://apis.data.go.kr/1613000/HWSPR02/r
 
 KSTART = os.environ.get('KSTART_URL', 'https://apis.data.go.kr/B552735/kisedKstartupService02/getAnnouncementInformation02')
 
-CULTURE = os.environ.get('CULTURE_URL', 'https://api.kcisa.kr/'); PRESS = 'API_CNV_046/request'
+CULTURE = os.environ.get('CULTURE_URL', 'https://api.kcisa.kr/')
 
 NO_END_DAYS = 45      # 마감일이 없는 공고는 올라온 날부터 이만큼만 보여 준다
 MAX_NEWS = 200        # 앱이 무거워지지 않게
@@ -334,6 +334,49 @@ def from_kstartup(info):
     return out
 
 
+JOB_DROP = re.compile(r'임원|이사\s*\(|비상임|감사\s*(모집|채용)|산업기능요원|물류|무대기계|기계\d?급|전기|시설\s*(관리|직)|미화|청소|경비|주차|조리|운전|고객관리|개발자|병특|합격자|결과')
+JOB_KIND = (('출연·창작', r'오디션|단원|연주|배우|무용수|성악|앙상블\s*(모집|오디션)|출연|작가|작곡|안무|일러스트|디자이너|디자인|영상\s*(제작|편집)|에디터|편집|번역'),
+            ('강사·해설', r'강사|도슨트|해설|튜터|멘토|교사|코치'),
+            ('공연장·전시장', r'안내원|안내\s*요원|어텐던트|어셔|스태프|스탭|크루|지킴이|audience|서포터|전시장|전시관(?!리)|아르바이트|단기'),
+            ('기획·제작·운영', r''))
+
+
+def from_artjob(info):
+    """예술경영지원센터 아트모아의 문화예술 일자리. 새것부터 온다. 접수가 끝난 것과 창작자에게 먼 자리는 뺀다."""
+    K = culture_keys()
+    if not K: return None
+    rows = []; page = 1
+    while page <= 5:
+        d = err = None
+        for k in list(K):
+            try: d = get(CULTURE + 'API_CIA_077/request', dict(serviceKey=k, numOfRows=100, pageNo=page, keyword='')); K = [k]; break
+            except Fail as e: err = e       # 다른 자료의 키이면 401 이 온다
+        if d is None: raise err
+        got = (((d.get('response') or {}).get('body') or {}).get('items') or {}) if isinstance(d, dict) else {}
+        got = got.get('item', []) if isinstance(got, dict) else got
+        if isinstance(got, dict): got = [got]
+        rows += got; page += 1
+        if len(got) < 100: break
+    if not rows: raise Fail('아트모아: 받은 자리가 하나도 없음')
+    out = []; seen = set()
+    for r in rows:
+        t = clean(r.get('title')).replace('\n', ' '); o = clean(r.get('agent')); u = str(r.get('url') or ''); a = day(r.get('issuedDate')); q = str(r.get('period') or '').split('~')
+        b = day(q[1]) if len(q) > 1 else ''
+        m = None if b else re.search(r'~\s*(\d\d?)\s*[월/.]\s*(\d\d?)', t)       # 마감일 칸이 비었어도 제목에 적어 두는 곳이 있다
+        if m and a: b = day('%d-%s-%s' % (int(a[:4]) + (int(m.group(1)) < int(a[5:7]) - 6), m.group(1), m.group(2)))
+        if not t or JOB_DROP.search(t) or not u.startswith('https://www.artmore.kr/'): continue
+        if b:
+            if b < TODAY.isoformat(): continue
+        elif not a or a < (TODAY - dt.timedelta(days=21)).isoformat(): continue      # 마감일이 없으면 3주까지만 둔다
+        w = re.sub(r'[^0-9A-Za-z가-힣]', '', re.sub(r'\(.*?\)', '', t)) + '|' + re.sub(r'\W', '', o)
+        if w in seen: continue
+        seen.add(w); h = re.search(r'주\s*(\d+)\s*시간', str(r.get('temporalCoverage') or '')); pl = clean(r.get('subDescription')); si = sido(pl, (pl.split() + ['', ''])[1])
+        x = dict(id='j' + str(r.get('localId') or w), t=t, o=o, k=next(n for n, z in JOB_KIND if re.search(z, t, re.I)), p=[si] if si else [], g=(pl.split() + ['', ''])[1] if si and si != '세종' else '', a=a, b=b, h=int(h.group(1)) if h else 0, u=u)
+        out.append(x)
+    print('   아트모아 %d줄' % len(rows))
+    return sorted(out, key=lambda x: (x['b'] or '9999', x['t']))[:200]
+
+
 def org_hit(a, b):
     """기관 이름이 서로 통하는가. '보건복지부 · 시군구' 처럼 여럿이면 하나만 맞아도 된다."""
     xs = [re.sub(r'\s', '', x) for x in re.split(r'[·,/]', a) if len(x.strip()) > 1]
@@ -412,66 +455,6 @@ def probe():
             print('@살핌 %s %d자 %s' % (name, len(raw), raw[:2600].replace(k, '***').replace(urllib.parse.quote(k, safe=''), '***')))
         except urllib.error.HTTPError as e: print('@살핌 %s HTTP %s %s' % (name, e.code, hide(e.read().decode('utf-8', 'replace')[:200])))
         except Exception as e: print('@살핌 %s %s' % (name, hide(type(e).__name__ + ' ' + str(e))))
-    look()
-
-
-def pull(name, url, q, tries=3):
-    """살핌에서 쓰는 받기. XML 이든 JSON 이든 사전으로 돌려준다."""
-    for n in range(tries):
-        try:
-            u = url + '?' + urllib.parse.urlencode(q)
-            with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'bokji-feed/1.0', 'Accept': 'application/json'}), timeout=60) as r: raw = read(r)
-            if raw.lstrip().startswith('<'):
-                def tree(e):
-                    if not len(e): return e.text or ''
-                    d = {}
-                    for c in e:
-                        v = tree(c)
-                        if c.tag in d: d[c.tag] = (d[c.tag] if isinstance(d[c.tag], list) else [d[c.tag]]) + [v]
-                        else: d[c.tag] = v
-                    return d
-                return tree(ET.fromstring(raw))
-            return json.loads(raw)
-        except Exception as e: err = hide(type(e).__name__ + ' ' + str(e)); time.sleep(3)
-    print('@살핌2 %s 못 받음 %s' % (name, err)); return None
-
-
-def rows_in(d):
-    """겹겹이 싸인 대답에서 목록을 꺼낸다."""
-    if isinstance(d, list): return [x for x in d if isinstance(x, dict)]
-    if isinstance(d, dict):
-        for v in d.values():
-            r = rows_in(v)
-            if r: return r
-        for k in ('item', 'servList'):
-            if isinstance(d.get(k), dict): return [d[k]]
-    return []
-
-
-def look():
-    k = key('DATA_GO_KR_KEY'); A = 'https://apis.data.go.kr/'
-    short = lambda r: ' | '.join('%s=%s' % (a, clean(b, 70).replace('\n', ' ')) for a, b in r.items() if b not in (None, '') and a not in ('description', 'inqryCn', 'imageObject'))
-    for name, path in (('문화일자리', 'API_CIA_077/request'), ('문체부보도', PRESS)):
-        for i, ck in enumerate(culture_keys()):
-            d = pull(name + str(i + 1), CULTURE + path, dict(serviceKey=ck, numOfRows=60, pageNo=1, keyword=''), 2)
-            R = rows_in(d) if d else []
-            if not R: continue
-            print('@살핌2 %s 키%d %s줄 모두 %s' % (name, i + 1, len(R), re.findall(r"totalCount'?: '?(\d+)", str(d))[:1]))
-            for r in R: print('@줄 %s %s' % (name, short(r)))
-            break
-    d = pull('부산', A + '6260000/CultFndBidService/getCultFndBid', dict(serviceKey=k, pageNo=1, numOfRows=1, resultType='json'))
-    n = int((re.findall(r"totalCount'?: '?(\d+)", str(d)) or ['0'])[0])
-    for pg in ({1, max(1, (n + 39) // 40), max(1, (n + 39) // 40 - 1)} if n else ()):
-        d = pull('부산', A + '6260000/CultFndBidService/getCultFndBid', dict(serviceKey=k, pageNo=pg, numOfRows=40, resultType='json'))
-        for r in rows_in(d)[:40 if pg > 1 else 2]: print('@줄 부산 %s' % short(r))
-    L = []
-    for pg in range(1, 12):
-        d = pull('지자체', A + 'B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist', dict(serviceKey=k, pageNo=pg, numOfRows=500))
-        R = rows_in(d) if d else []; L += R
-        if len(R) < 500: break
-    print('@살핌2 지자체 %d줄' % len(L))
-    for r in L:
-        if re.search(r'예술|작가|창작|문학|출판|만화|웹툰|문인|공연|음악|미술|프리랜서', str(r.get('servNm')) + str(r.get('servDgst'))): print('@줄 지자체 %s' % short(r))
 
 
 # ---------------------------------------------------------------- 고르고 합치기
@@ -503,7 +486,7 @@ def main():
 
     # 하루에 세 번 시도한다. 앞 차례에 이미 다 받았으면 뒤 차례는 아무것도 하지 않고 끝낸다.
     if os.environ.get('FEED_AGAIN') and not check:
-        need = [i for i, k in (('kocca', 'KOCCA_KEY'), ('biz', 'BIZINFO_KEY'), ('gov24', 'DATA_GO_KR_KEY'), ('myhome', 'DATA_GO_KR_KEY'), ('kstartup', 'DATA_GO_KR_KEY')) if key(k) and (osrc.get(i, {}).get('at') or osrc.get(i, {}).get('err'))]
+        need = [i for i, k in (('kocca', 'KOCCA_KEY'), ('biz', 'BIZINFO_KEY'), ('gov24', 'DATA_GO_KR_KEY'), ('myhome', 'DATA_GO_KR_KEY'), ('kstartup', 'DATA_GO_KR_KEY'), ('artjob', 'CULTURE_JOB')) if key(k) and (osrc.get(i, {}).get('at') or osrc.get(i, {}).get('err'))]
         if need and all(osrc.get(i, {}).get('ok') and str(osrc[i].get('at', ''))[:10] == TODAY.isoformat() for i in need):
             print('오늘 것은 이미 다 받았음'); return 0
 
@@ -558,6 +541,18 @@ def main():
         bad += 1; info.update(ok=False, err=stamp); print('%-14s 받지 못함: %s' % ('마이홈', hide(e)))
     src.append(info)
 
+    job = [x for x in old.get('job', []) if (x.get('b') or '9999') >= TODAY.isoformat()]
+    info = dict(osrc.get('artjob') or {}, id='artjob', name='아트모아')
+    try:
+        got = from_artjob(info)
+        if got is None: info['ok'] = None; print('%-14s 키가 없어 건너뜀' % '아트모아')
+        else:
+            job = [{k: v for k, v in x.items() if v} for x in got]; info.update(ok=True, at=stamp, n=len(job)); info.pop('err', None)
+            print('%-14s 접수가 끝나지 않은 일자리 %d건' % ('아트모아', len(job)))
+    except Fail as e:
+        bad += 1; info.update(ok=False, err=stamp); print('%-14s 받지 못함: %s' % ('아트모아', hide(e)))
+    src.append(info)
+
     first = {x['id']: x.get('f') for x in old.get('news', [])}      # 처음 알게 된 날은 그대로 둔다
     seen = set(); uniq = []
     for x in news:
@@ -565,9 +560,9 @@ def main():
         if x['id'] in seen or sq in seen: continue
         seen.update((x['id'], sq)); x['f'] = first.get(x['id']) or x.get('f') or TODAY.isoformat(); uniq.append({k: v for k, v in x.items() if v})
     uniq.sort(key=lambda x: (x.get('b') or '9999', x['t'])); uniq = uniq[:MAX_NEWS]
-    feed = dict(v=1, made=stamp, src=src, news=uniq, chg=chg, home=home)
+    feed = dict(v=1, made=stamp, src=src, news=uniq, chg=chg, home=home, job=job)
     txt = json.dumps(feed, ensure_ascii=False, separators=(',', ':'))
-    print('공고 %d건, 제도 %d가지, 집 %d건, %.1f KB' % (len(uniq), len(chg), len(home), len(txt.encode()) / 1024))
+    print('공고 %d건, 제도 %d가지, 집 %d건, 일자리 %d건, %.1f KB' % (len(uniq), len(chg), len(home), len(job), len(txt.encode()) / 1024))
     if not check:
         tmp = OUT + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f: f.write(txt)
