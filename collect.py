@@ -269,6 +269,13 @@ def main():
     watch = json.load(open(os.path.join(HERE, 'watch.json'), encoding='utf-8'))
     stamp = NOW.isoformat(timespec='minutes')
     osrc = {s['id']: s for s in old.get('src', [])}
+
+    # 하루에 세 번 시도한다. 앞 차례에 이미 다 받았으면 뒤 차례는 아무것도 하지 않고 끝낸다.
+    if os.environ.get('FEED_AGAIN') and not check:
+        need = [i for i, k in (('kocca', 'KOCCA_KEY'), ('biz', 'BIZINFO_KEY'), ('gov24', 'DATA_GO_KR_KEY')) if key(k)]
+        if need and all(osrc.get(i, {}).get('ok') and str(osrc[i].get('at', ''))[:10] == TODAY.isoformat() for i in need):
+            print('오늘 것은 이미 다 받았음'); return 0
+
     src = []; news = []; bad = 0
 
     for sid, name, fn in (('kocca', '한국콘텐츠진흥원', from_kocca), ('biz', '기업마당', from_bizinfo)):
