@@ -517,16 +517,11 @@ def look():
     global START
     k = key('DATA_GO_KR_KEY'); A = 'https://apis.data.go.kr/'
     short = lambda r: ' | '.join('%s=%s' % (a, clean(b, 70).replace('\n', ' ')) for a, b in r.items() if b not in (None, '') and a not in ('description', 'inqryCn', 'imageObject'))
-    d = pull('부산', A + '6260000/CultFndBidService/getCultFndBid', dict(serviceKey=k, pageNo=1, numOfRows=1, resultType='json'))
-    n = int((re.findall(r"totalCount'?: '?(\d+)", str(d)) or ['0'])[0])
-    for pg in ({1, max(1, (n + 39) // 40), max(1, (n + 39) // 40 - 1)} if n else ()):
-        d = pull('부산', A + '6260000/CultFndBidService/getCultFndBid', dict(serviceKey=k, pageNo=pg, numOfRows=40, resultType='json'))
-        for r in rows_in(d)[:40 if pg > 1 else 2]: print('@줄 부산 %s' % short(r))
     L = []
-    for pg in range(1, 12):
-        d = pull('지자체', A + 'B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist', dict(serviceKey=k, pageNo=pg, numOfRows=500))
+    for pg in range(1, 60):
+        d = pull('지자체', A + 'B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist', dict(serviceKey=k, pageNo=pg, numOfRows=100))
         R = rows_in(d) if d else []; L += R
-        if len(R) < 500: break
+        if len(R) < 100: break
     print('@살핌2 지자체 %d줄' % len(L))
     for r in L:
         if re.search(r'예술|작가|창작|문학|출판|만화|웹툰|문인|공연|음악|미술|프리랜서', str(r.get('servNm')) + str(r.get('servDgst'))): print('@줄 지자체 %s' % short(r))
