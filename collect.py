@@ -412,14 +412,66 @@ def probe():
             print('@살핌 %s %d자 %s' % (name, len(raw), raw[:2600].replace(k, '***').replace(urllib.parse.quote(k, safe=''), '***')))
         except urllib.error.HTTPError as e: print('@살핌 %s HTTP %s %s' % (name, e.code, hide(e.read().decode('utf-8', 'replace')[:200])))
         except Exception as e: print('@살핌 %s %s' % (name, hide(type(e).__name__ + ' ' + str(e))))
-    # 문화데이터광장은 자료마다 키가 다르다. 두 키를 한 칸에 줄을 바꿔 넣게 하고, 어느 것이 어느 자료의 키인지는 여기서 맞춰 본다.
-    for name, url in (('문화일자리', CULTURE + 'API_CIA_077/request'), ('문체부보도', CULTURE + PRESS)):
-        for i, k in enumerate(culture_keys()):
-            try:
-                u = url + '?' + urllib.parse.urlencode(dict(serviceKey=k, numOfRows=2, pageNo=1, keyword=''))
-                with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'bokji-feed/1.0', 'Accept': 'application/json'}), timeout=40) as r: raw = read(r)
-                print('@살핌 %s 키%d %d자 %s' % (name, i + 1, len(raw), re.sub(r'\s+', ' ', raw[:2600]).replace(k, '***')))
-            except Exception as e: print('@살핌 %s 키%d %s' % (name, i + 1, hide(type(e).__name__ + ' ' + str(e))))
+    look()
+
+
+def pull(name, url, q, tries=3):
+    """살핌에서 쓰는 받기. XML 이든 JSON 이든 사전으로 돌려준다."""
+    for n in range(tries):
+        try:
+            u = url + '?' + urllib.parse.urlencode(q)
+            with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'bokji-feed/1.0', 'Accept': 'application/json'}), timeout=60) as r: raw = read(r)
+            if raw.lstrip().startswith('<'):
+                def tree(e):
+                    if not len(e): return e.text or ''
+                    d = {}
+                    for c in e:
+                        v = tree(c)
+                        if c.tag in d: d[c.tag] = (d[c.tag] if isinstance(d[c.tag], list) else [d[c.tag]]) + [v]
+                        else: d[c.tag] = v
+                    return d
+                return tree(ET.fromstring(raw))
+            return json.loads(raw)
+        except Exception as e: err = hide(type(e).__name__ + ' ' + str(e)); time.sleep(3)
+    print('@살핌2 %s 못 받음 %s' % (name, err)); return None
+
+
+def rows_in(d):
+    """겹겹이 싸인 대답에서 목록을 꺼낸다."""
+    if isinstance(d, list): return [x for x in d if isinstance(x, dict)]
+    if isinstance(d, dict):
+        for v in d.values():
+            r = rows_in(v)
+            if r: return r
+        for k in ('item', 'servList'):
+            if isinstance(d.get(k), dict): return [d[k]]
+    return []
+
+
+def look():
+    k = key('DATA_GO_KR_KEY'); A = 'https://apis.data.go.kr/'
+    short = lambda r: ' | '.join('%s=%s' % (a, clean(b, 70).replace('\n', ' ')) for a, b in r.items() if b not in (None, '') and a not in ('description', 'inqryCn', 'imageObject'))
+    for name, path in (('문화일자리', 'API_CIA_077/request'), ('문체부보도', PRESS)):
+        for i, ck in enumerate(culture_keys()):
+            d = pull(name + str(i + 1), CULTURE + path, dict(serviceKey=ck, numOfRows=60, pageNo=1, keyword=''), 2)
+            R = rows_in(d) if d else []
+            if not R: continue
+            print('@살핌2 %s 키%d %s줄 모두 %s' % (name, i + 1, len(R), re.findall(r"totalCount'?: '?(\d+)", str(d))[:1]))
+            for r in R: print('@줄 %s %s' % (name, short(r)))
+            break
+    d = pull('부산', A + '6260000/CultFndBidService/getCultFndBid', dict(serviceKey=k, pageNo=1, numOfRows=1, resultType='json'))
+    n = int((re.findall(r"totalCount'?: '?(\d+)", str(d)) or ['0'])[0])
+    for pg in ({1, max(1, (n + 39) // 40), max(1, (n + 39) // 40 - 1)} if n else ()):
+        d = pull('부산', A + '6260000/CultFndBidService/getCultFndBid', dict(serviceKey=k, pageNo=pg, numOfRows=40, resultType='json'))
+        for r in rows_in(d)[:40 if pg > 1 else 2]: print('@줄 부산 %s' % short(r))
+    L = []
+    for pg in range(1, 12):
+        d = pull('지자체', A + 'B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist', dict(serviceKey=k, pageNo=pg, numOfRows=500))
+        R = rows_in(d) if d else []; L += R
+        if len(R) < 500: break
+    print('@살핌2 지자체 %d줄' % len(L))
+    for r in L:
+        if re.search(r'예술|작가|창작|문학|출판|만화|웹툰|문인|공연|음악|미술|프리랜서', str(r.get('servNm')) + str(r.get('servDgst'))): print('@줄 지자체 %s' % short(r))
 
 
 # ---------------------------------------------------------------- 고르고 합치기
