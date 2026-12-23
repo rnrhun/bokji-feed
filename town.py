@@ -34,11 +34,19 @@ def page(k, n):
     raise last
 
 
+def plain(t):
+    """줄 앞에 붙은 o, -, * 같은 표시를 지우고 한 문장씩 잇는다."""
+    L = [re.sub(r'^\s*(?:[-*·•ㆍ○◦▶■□❍※]|[oOㅇ](?=\s)|\d+[.)])\s*', '', x).strip() for x in c.clean(t).split('\n')]
+    t = '. '.join(x.rstrip('.') for x in L if x)
+    return c.clean(re.sub(r'\s+[-*○❍]\s+|\s+[oㅇ]\s+(?=[가-힣(])', '. ', t), 150)
+
+
 def tidy(r):
-    p = c.sido(c.clean(r.get('ctpvNm')), c.clean(r.get('sggNm')))
-    return p, dict(id=c.clean(r.get('servId')), t=c.clean(r.get('servNm'), 90), x=c.clean(r.get('servDgst'), 170), g=c.clean(r.get('sggNm')), o=c.clean(r.get('bizChrDeptNm'), 60),
+    a, b = c.clean(r.get('ctpvNm')), c.clean(r.get('sggNm')); p = c.sido(a, b)
+    if a.startswith('전남광주') and not b: p = '전남,광주'      # 통합특별시가 통째로 하는 제도는 두 곳에 모두 보인다
+    return p, dict(id=c.clean(r.get('servId')), t=c.clean(r.get('servNm'), 90), x=plain(r.get('servDgst')), g=b, o=c.clean(r.get('bizChrDeptNm'), 60),
                    l=words(r.get('lifeNmArray')), w=words(r.get('trgterIndvdlNmArray')), h=words(r.get('intrsThemaNmArray')), c=c.clean(r.get('sprtCycNm')), v=c.clean(r.get('srvPvsnNm')), y=c.clean(r.get('aplyMtdNm'), 60),
-                   m=c.day(r.get('lastModYmd')), u=c.good_url(r.get('servDtlLink')))
+                   m=c.day(r.get('lastModYmd')))      # 복지로 주소는 id 로 만들 수 있어 담지 않는다
 
 
 def main():
@@ -58,8 +66,9 @@ def main():
     by = {p: {} for p in ORDER}; lost = 0
     for r in rows:
         p, x = tidy(r)
-        if p in by and x['id'] and x['t']: by[p][x['id']] = {a: b for a, b in x.items() if b}
-        else: lost += 1
+        q = [z for z in p.split(',') if z in by]
+        if not q or not re.match(r'WLF\d+$', x['id']) or not x['t']: lost += 1; continue
+        for z in q: by[z][x['id']] = {a: b for a, b in x.items() if b}
     if min(len(v) for v in by.values()) < 5: print('줄이 너무 적은 시도가 있어 지난번 것을 그대로 둠: %s' % {a: len(b) for a, b in by.items()}); return 1
     os.makedirs(OUT, exist_ok=True); size = 0
     for p, v in by.items():

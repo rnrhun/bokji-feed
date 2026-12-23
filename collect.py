@@ -454,7 +454,15 @@ def alike(watch, miss, rows):
         print('@비슷 %s [%s] => %s' % (n, org[n], ' / '.join('%.2f %s %s(%s)' % (c, r.get('서비스ID'), r.get('서비스명'), r.get('소관기관명')) for c, r in S[:4])))
 
 
+def probe_busan():
+    r = urllib.request.urlopen(urllib.request.Request('https://www.bscf.or.kr/view.do?no=1010', headers={'User-Agent': 'bokji-feed/1.0'}), timeout=40)
+    t = read(r); i = t.find('홍티아트센터'); print('@부산 %d자' % len(t))
+    for x in re.sub(r'\s+', ' ', t[max(0, i - 2500):i + 1800]).split('> <'): print('@부산 ' + x[:400])
+
+
 def probe():
+    try: probe_busan()
+    except Exception as e: print('@부산 ' + type(e).__name__ + ' ' + str(e)[:300])
     """손으로 돌릴 때만 쓴다. 공공데이터포털의 자료마다 건수와 첫 줄을 찍어, 어떤 이름의 칸이 오는지 확인한다."""
     k = key('DATA_GO_KR_KEY')
     if not k: return
