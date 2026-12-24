@@ -13,6 +13,10 @@ on:
         description: 받은 제목을 모두 찍어 보기
         type: boolean
         default: false
+      more:
+        description: 동네 제도의 자세한 글을 몇 가지까지 더 받을지
+        type: string
+        default: '300'
 permissions:
   contents: write
 concurrency: feed
@@ -45,6 +49,7 @@ jobs:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
           FEED_AGAIN: ${{ github.event_name == 'schedule' && '1' || '' }}
           FEED_LIMIT: '1500'
+          TOWN_MORE: ${{ inputs.more }}
         run: python3 town.py
       - name: 저장
         run: |

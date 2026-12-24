@@ -34,6 +34,7 @@ MYHOME = os.environ.get('MYHOME_URL', 'https://apis.data.go.kr/1613000/HWSPR02/r
 KOCCA_RSS = os.environ.get('KOCCA_RSS_URL', 'https://www.kocca.kr/xml/rss/rss_pims.xml')
 KSTART = os.environ.get('KSTART_URL', 'https://apis.data.go.kr/B552735/kisedKstartupService02/getAnnouncementInformation02')
 
+BSCF = os.environ.get('BSCF_URL', 'https://www.bscf.or.kr/view.do')      # 재단이 공공데이터포털에 내는 자료는 2026년도에서 멈춰 있어 누리집의 공고 목록을 본다
 CULTURE = os.environ.get('CULTURE_URL', 'https://api.kcisa.kr/')
 
 NO_END_DAYS = 45      # 마감일이 없는 공고는 올라온 날부터 이만큼만 보여 준다
@@ -335,6 +336,30 @@ def from_myhome(info):
     return sorted(out, key=lambda x: (x['b'], x['t']))[:400]
 
 
+def from_bscf():
+    """부산문화재단 누리집의 공고 목록에서 '진행중'인 것. 하루에 한두 쪽만 본다. 마감일은 목록에 없어 '접수 중'으로 적는다."""
+    out = []; shape = False
+    for n in (1, 2):
+        u = BSCF + '?' + urllib.parse.urlencode(dict(no=1010, sv1=0, pageIndex=n)); last = None
+        for i in range(3):
+            if time.monotonic() - START > LIMIT: raise last or Fail('정해 둔 시간을 넘김')
+            try:
+                with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'bokji-feed/1.0'}), timeout=40) as r: raw = read(r)
+                break
+            except Exception as e: last = Fail(type(e).__name__ + ' ' + str(e)); time.sleep(float(os.environ.get('FEED_WAIT', '4')) * (i + 1))
+        else: raise last
+        shape = shape or 'board-ul-list' in raw
+        part = raw.split('board-ul-list', 1)[-1].split('<li>')[1:]
+        for x in part:
+            a = re.search(r"show\('(\d+)'\)", x); t = re.search(r'<span class="txt">(.*?)</span>', x, re.S); d = re.search(r'등록일</span>\s*<span>([\d-]+)', x); st = re.search(r'<div class="state (\w+)', x)
+            if not (a and t and d) or 'label result' in x or not st or st.group(1) != 'ing': continue
+            t = re.sub(r'^\[(공고|모집|안내|공모)\]\s*', '', clean(t.group(1)))
+            out.append(dict(id='bscf-' + a.group(1), s='bscf', t=t, o='부산문화재단', a='', b='', w='접수 중', u='https://www.bscf.or.kr/view.do?no=1010&pgMode=show&pbancSn=' + a.group(1), r=day(d.group(1)), d=''))
+        if len(part) < 10: break
+    if not shape: raise Fail('부산문화재단: 목록의 모양이 바뀜')
+    return list({x['id']: x for x in out}.values())
+
+
 def from_kstartup(info):
     """창업진흥원 K-Startup 의 모집 중인 사업공고."""
     k = key('DATA_GO_KR_KEY')
@@ -454,16 +479,7 @@ def alike(watch, miss, rows):
         print('@비슷 %s [%s] => %s' % (n, org[n], ' / '.join('%.2f %s %s(%s)' % (c, r.get('서비스ID'), r.get('서비스명'), r.get('소관기관명')) for c, r in S[:4])))
 
 
-def probe_busan():
-    r = urllib.request.urlopen(urllib.request.Request('https://www.bscf.or.kr/view.do?no=1010', headers={'User-Agent': 'bokji-feed/1.0'}), timeout=40)
-    t = re.sub(r'\s+', ' ', read(r)); L = [m.start() for m in re.finditer('레지던시 예술인 모집|상시모집', t)]
-    print('@부산 %d자 %s pbancSn %d번' % (len(t), L, t.count('pbancSn')))
-    for i in L[-1:]: print('@부산 앞 ' + t[max(0, i - 3200):i]); print('@부산 뒤 ' + t[i:i + 2600])
-
-
 def probe():
-    try: probe_busan()
-    except Exception as e: print('@부산 ' + type(e).__name__ + ' ' + str(e)[:300])
     """손으로 돌릴 때만 쓴다. 공공데이터포털의 자료마다 건수와 첫 줄을 찍어, 어떤 이름의 칸이 오는지 확인한다."""
     k = key('DATA_GO_KR_KEY')
     if not k: return
@@ -502,7 +518,7 @@ def choose(rows):
         else:
             base = r['r'] or r['a']
             # 기업마당은 접수 중인 것만 주므로 '예산 소진 시까지'나 '상시'라고 적혀 있으면 오래되었어도 둔다
-            days = 366 if r['s'] in ('biz', 'kocca') and r['w'] else NO_END_DAYS
+            days = 366 if r['s'] in ('biz', 'kocca', 'bscf') and r['w'] else NO_END_DAYS
             if not base or base < (TODAY - dt.timedelta(days=days)).isoformat(): continue
         keep.append(r)
     return keep
@@ -525,14 +541,14 @@ def main():
     if os.environ.get('FEED_SHOW') == 'true': probe()
     src = []; news = []; bad = 0
 
-    for sid, name, fn in (('kocca', '한국콘텐츠진흥원', from_kocca), ('biz', '기업마당', from_bizinfo), ('kstartup', 'K-Startup', from_kstartup)):
+    for sid, name, fn in (('kocca', '한국콘텐츠진흥원', from_kocca), ('biz', '기업마당', from_bizinfo), ('kstartup', 'K-Startup', from_kstartup), ('bscf', '부산문화재단', from_bscf)):
         prev = [dict(dict(t='', o='', a='', b='', w='', u='', r='', d=''), **x) for x in old.get('news', []) if x.get('s') == sid]
         info = dict(osrc.get(sid) or {}, id=sid, name=name)
         try:
             rows = fn(info) if sid == 'kstartup' else fn()
             if rows is None:
                 info['ok'] = None; print('%-14s 키가 없어 건너뜀' % name)
-            elif not rows and sid != 'kocca':      # 콘텐츠진흥원은 접수 중인 공고가 하나도 없는 때가 있다
+            elif not rows and sid not in ('kocca', 'bscf'):      # 콘텐츠진흥원과 부산문화재단은 접수 중인 공고가 하나도 없는 때가 있다
                 raise Fail('받은 공고가 하나도 없음')
             else:
                 got = choose(rows); info.update(ok=True, at=stamp, n=len(got)); info.pop('err', None)

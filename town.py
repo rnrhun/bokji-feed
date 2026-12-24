@@ -11,7 +11,7 @@ URL = os.environ.get('TOWN_URL', 'https://apis.data.go.kr/B554287/LocalGovernmen
 OUT = os.path.join(os.environ.get('TOWN_OUT', c.HERE), 'town')
 ORDER = ['서울', '경기', '인천', '강원', '대전', '세종', '충북', '충남', '광주', '전북', '전남', '대구', '경북', '부산', '울산', '경남', '제주']
 MORE = os.environ.get('TOWN_MORE_URL', URL.rsplit('/', 1)[0] + '/LcgvWelfaredetailed')
-QUOTA = int(os.environ.get('TOWN_MORE', '500'))      # 하루에 1,000번까지 물을 수 있다. 자세한 글은 날마다 조금씩 채우고, 고친 날이 바뀐 것만 다시 받는다
+QUOTA = int(os.environ.get('TOWN_MORE') or 600)      # 하루에 1,000번까지 물을 수 있다. 자세한 글은 날마다 조금씩 채우고, 고친 날이 바뀐 것만 다시 받는다
 STAMP = c.NOW.isoformat(timespec='minutes')
 
 
@@ -66,14 +66,17 @@ def page(k, n):
 
 def plain(t):
     """줄 앞에 붙은 o, -, * 같은 표시를 지우고 한 문장씩 잇는다."""
-    L = [re.sub(r'^\s*(?:[-*·•ㆍ○◦▶■□❍※]|[oOㅇ](?=\s)|\d+[.)])\s*', '', x).strip() for x in c.clean(t).split('\n')]
+    L = [re.sub(r'^\s*(?:[-*·•ㆍ○◦▶■□❍※◎]|[oOㅇ](?=[\s(])|\d+[.)])\s*', '', x).strip() for x in c.clean(t).split('\n')]
     t = '. '.join(x.rstrip('.') for x in L if x)
     return c.clean(re.sub(r'\s+[-*○❍]\s+|\s+[oㅇ]\s+(?=[가-힣(])', '. ', t), 150)
 
 
 def lines(t, n):
-    """여러 줄은 줄을 살려 두고, 길면 줄 단위로 자른다."""
-    L = [re.sub(r'^\s*(?:[-*·•ㆍ○◦▶■□❍※]|[oOㅇ](?=\s))\s*', '', x).strip() for x in c.clean(t).split('\n')]
+    """여러 줄은 줄을 살려 두고, 길면 줄 단위로 자른다. 줄바꿈 없이 붙어 온 글은 줄 앞 표시(※, ①, - )에서 나눈다."""
+    t = re.sub(r'(?<![(\[])\s*(?=[①-⑳※○❍□■▶◦◎]|(?<=[^가-힣ㄱ-ㅎ])ㅇ\s*[(가-힣]|(?<=[가-힣)])ㅇ\s*\()', '\n', c.clean(t))
+    t = re.sub(r'(?<=[가-힣)\]])(?=\d{1,2}\.\s?\()|(?<=[가-힣)\]])(?=[나-마]\.\s)', '\n', t)
+    t = re.sub(r'(?<=[가-힣)\]%])\s*(?=[-·•] ?(?=[가-힣(\[]))(?<![가-힣]·)', lambda m: '\n' if t[m.end():m.end() + 2][1:2] == ' ' else m.group(0), t)
+    L = [re.sub(r'^\s*(?:[-*·•ㆍ○◦▶■□❍※◎]|[oOㅇ](?=[\s(]))\s*', '', x).strip() for x in c.clean(t).split('\n')]
     out = ''
     for x in (x for x in L if x):
         if len(out) + len(x) > n:
@@ -127,7 +130,7 @@ def main():
     for i, L in al.items():
         o = keep.get(i)
         if o:
-            for x in L: x.update({a: o[a] for a in F if a in o})
+            for x in L: x.update({a: lines(o[a], {'q': 260, 'r': 420, 'n': 200}[a]) if a in 'qrn' else o[a] for a in F if a in o})
         if not o or o.get('m') != L[0].get('m'): want.append(i)
     first = lambda i: (0 if al[i][0].get('s') else 1 if set(al[i][0].get('l', [])) & {'청년', '임신 · 출산'} or '한부모·조손' in al[i][0].get('w', []) else 3 if set(al[i][0].get('w', [])) & {'보훈대상자', '장애인'} else 2, i)
     want.sort(key=first); got = 0
