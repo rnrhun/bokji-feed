@@ -66,7 +66,7 @@ def page(k, n):
 
 def plain(t):
     """줄 앞에 붙은 o, -, * 같은 표시를 지우고 한 문장씩 잇는다."""
-    L = [re.sub(r'^\s*(?:[-*·•ㆍ○◦▶■□❍※◎]|[oOㅇ](?=[\s(])|\d+[.)])\s*', '', x).strip() for x in c.clean(t).split('\n')]
+    L = [re.sub(r'^\s*(?:[-*·•ㆍ○◦▶■□❍※◎◾▪⦁]|[oOㅇ](?=[\s(])|\d+[.)])\s*', '', x).strip() for x in c.clean(t).split('\n')]
     t = '. '.join(x.rstrip('.') for x in L if x)
     return c.clean(re.sub(r'\s+[-*○❍]\s+|\s+[oㅇ]\s+(?=[가-힣(])', '. ', t), 150)
 
@@ -76,7 +76,7 @@ def lines(t, n):
     t = re.sub(r'(?<![(\[])\s*(?=[①-⑳※○❍□■▶◦◎]|(?<=[^가-힣ㄱ-ㅎ])ㅇ\s*[(가-힣]|(?<=[가-힣)])ㅇ\s*\()', '\n', c.clean(t))
     t = re.sub(r'(?<=[가-힣)\]])(?=\d{1,2}\.\s?\()|(?<=[가-힣)\]])(?=[나-마]\.\s)', '\n', t)
     t = re.sub(r'(?<=[가-힣)\]%])\s*(?=[-·•] ?(?=[가-힣(\[]))(?<![가-힣]·)', lambda m: '\n' if t[m.end():m.end() + 2][1:2] == ' ' else m.group(0), t)
-    L = [re.sub(r'^\s*(?:[-*·•ㆍ○◦▶■□❍※◎]|[oOㅇ](?=[\s(]))\s*', '', x).strip() for x in c.clean(t).split('\n')]
+    L = [re.sub(r'^\s*(?:[-*·•ㆍ○◦▶■□❍※◎◾▪⦁]|[oOㅇ](?=[\s(]))\s*', '', x).strip() for x in c.clean(t).split('\n')]
     out = ''
     for x in (x for x in L if x):
         if len(out) + len(x) > n:
