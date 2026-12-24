@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""시도와 시군구가 따로 주는 복지 제도를 받아 town/시도.json 으로 나눠 담는다.
+"""시도와 시군구가 따로 주는 복지 제도를 받아 town/all.json 에 담는다. 앱이 어느 지역을 보는지 드러나지 않게 전국을 한 파일로 준다.
 한 번에 100줄씩만 주어서 쉰 번쯤 물어야 한다. 새 공고 받기(collect.py)가 끝난 뒤에 따로 돌리고, 여기서 막혀도 새 공고는 그대로 나간다.
 한 쪽이라도 못 받으면 지난번 것을 그대로 둔다. 일부만 바꿔 놓으면 있던 제도가 사라진 것처럼 보이기 때문이다."""
 import json, os, re, sys, time, urllib.parse, urllib.request
@@ -96,8 +96,8 @@ def tidy(r):
 def main():
     k = c.key('DATA_GO_KR_KEY')
     if not k: print('키가 없어 건너뜀'); return 0
-    idx = os.path.join(OUT, 'index.json')
-    try: old = json.load(open(idx, encoding='utf-8'))
+    path = os.path.join(OUT, 'all.json')
+    try: old = json.load(open(path, encoding='utf-8'))
     except (OSError, ValueError): old = {}
     if os.environ.get('FEED_AGAIN') and str(old.get('made', ''))[:10] == c.TODAY.isoformat(): print('오늘 것은 이미 받았음'); return 0
     try:
@@ -116,10 +116,7 @@ def main():
     if min(len(v) for v in by.values()) < 5: print('줄이 너무 적은 시도가 있어 지난번 것을 그대로 둠: %s' % {a: len(b) for a, b in by.items()}); return 1
     # 자세한 글 : 지난번에 받아 둔 것 가운데 고친 날이 같은 것은 그대로 쓰고, 나머지는 급한 것부터 정해 둔 만큼만 받는다
     keep = {}
-    for p in ORDER:
-        try: L = json.load(open(os.path.join(OUT, p + '.json'), encoding='utf-8'))['list']
-        except (OSError, ValueError, KeyError): L = []
-        keep.update({x['id']: x for x in L if x.get('r') or x.get('q')})
+    for L in old.get('by', {}).values(): keep.update({x['id']: x for x in L if x.get('r') or x.get('q')})
     al = {}
     for v in by.values():
         for i, x in v.items():
@@ -143,14 +140,12 @@ def main():
                 x.update({a: b for a, b in d.items() if b})
     print('자세한 글 : 더 받을 것 %d가지 가운데 %d가지를 받음. 지금까지 %d/%d' % (len(want), got, sum(1 for L in al.values() if L[0].get('r') or L[0].get('q')), len(al)))
     print('혼자 일하는 사람 %d가지, 집과 이사 %d가지' % (sum('a' in L[0].get('s', '') for L in al.values()), sum('b' in L[0].get('s', '') for L in al.values())))
-    os.makedirs(OUT, exist_ok=True); size = 0
-    for p, v in by.items():
-        L = sorted(v.values(), key=lambda x: (x.get('g', ''), x['t'], x['id']))
-        s = json.dumps(dict(v=1, made=STAMP, p=p, list=L), ensure_ascii=False, separators=(',', ':')).replace('{"id"', '\n{"id"')      # 한 줄에 하나씩 두면 바뀐 줄만 저장된다
-        size += len(s.encode())
-        with open(os.path.join(OUT, p + '.json'), 'w', encoding='utf-8') as f: f.write(s)
-    with open(idx, 'w', encoding='utf-8') as f: json.dump(dict(v=1, made=STAMP, n={p: len(v) for p, v in by.items()}), f, ensure_ascii=False, separators=(',', ':'))
-    print('동네 제도 %d건(받은 줄 %d, 지역을 모르는 줄 %d), %.0f KB' % (sum(map(len, by.values())), len(rows), lost, size / 1024))
+    os.makedirs(OUT, exist_ok=True)
+    out = dict(v=1, made=STAMP, by={p: sorted(v.values(), key=lambda x: (x.get('g', ''), x['t'], x['id'])) for p, v in by.items()})
+    txt = json.dumps(out, ensure_ascii=False, separators=(',', ':')).replace('{"id"', '\n{"id"')      # 한 줄에 하나씩 두면 바뀐 줄만 저장된다
+    with open(path + '.tmp', 'w', encoding='utf-8') as f: f.write(txt)
+    os.replace(path + '.tmp', path)
+    print('동네 제도 %d건(받은 줄 %d, 지역을 모르는 줄 %d), %.0f KB' % (len(al), len(rows), lost, len(txt.encode()) / 1024))
     return 0
 
 
