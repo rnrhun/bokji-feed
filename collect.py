@@ -348,7 +348,8 @@ def from_bscf():
                 break
             except Exception as e: last = Fail(type(e).__name__ + ' ' + str(e)); time.sleep(float(os.environ.get('FEED_WAIT', '4')) * (i + 1))
         else: raise last
-        shape = shape or 'board-ul-list' in raw
+        raw = re.sub(r'\s+', ' ', raw); shape = shape or 'board-ul-list' in raw
+        if n == 1: print('   부산문화재단 목록 %d줄, 진행중 %d줄' % (raw.count("onclick=\"javascript:show("), raw.count('state ing')))
         part = raw.split('board-ul-list', 1)[-1].split('<li>')[1:]
         for x in part:
             a = re.search(r"show\('(\d+)'\)", x); t = re.search(r'<span class="txt">(.*?)</span>', x, re.S); d = re.search(r'등록일</span>\s*<span>([\d-]+)', x); st = re.search(r'<div class="state (\w+)', x)
